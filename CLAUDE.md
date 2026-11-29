@@ -122,6 +122,10 @@ providers/data_providers.dart ──watch(dataModeProvider)──▶  data/repos
 - 版本号只认 tag：`buildNumber = major*100 + minor*10 + patch`，patch 为单数字；
   发版用 `tool/bump_version.ps1`，不要手改。
 - 发版前必须在 `updates.json` 补该版本条目（`notes` 是 Markdown），缺失会让发布脚本直接失败。
+- `notes` 的「新增 / 新功能」段落末尾要用 GitHub 用户名 @ 本版有代码合入的外部贡献者，
+  写成 `感谢 @xxx @yyy 的贡献`；维护者自己的提交不计入，没有外部贡献就省略整行。
+  README 的「代码贡献」头像块由 `.github/workflows/contributors.yml` 随发版自动刷新，
+  不要手改；发版说明里的这句 @ 是手写项，两者互不替代。
 - `--split-per-abi` 会让 versionCode 加 ABI 偏移（arm64 → +2000），属正常现象，不要为对齐码值改发通用包。
 - 正式包必须用固定 release keystore（`android/key.properties`，仓库外保存）；绝不能用 debug 签名发版。
   升级失败先查签名一致性，再看 versionCode。
