@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -38,6 +39,45 @@ void TogglePin(HWND button) {
   UpdateCaptionPin(button);
 }
 
+// Flood fills the empty area reachable from the border, then paints whatever
+// is neither stroke nor background: the inside of the glyph outline.
+void FillPinInterior(uint32_t* pixels, LONG width, LONG height) {
+  const LONG count = width * height;
+  std::vector<bool> outside(static_cast<size_t>(count), false);
+  std::vector<LONG> pending;
+  const auto push = [&](LONG x, LONG y) {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const LONG index = y * width + x;
+    if (outside[static_cast<size_t>(index)] ||
+        (pixels[index] & 255) >= 128) {
+      return;
+    }
+    outside[static_cast<size_t>(index)] = true;
+    pending.push_back(index);
+  };
+  for (LONG x = 0; x < width; ++x) {
+    push(x, 0);
+    push(x, height - 1);
+  }
+  for (LONG y = 0; y < height; ++y) {
+    push(0, y);
+    push(width - 1, y);
+  }
+  while (!pending.empty()) {
+    const LONG index = pending.back();
+    pending.pop_back();
+    const LONG x = index % width;
+    const LONG y = index / width;
+    push(x, y - 1);
+    push(x, y + 1);
+    push(x - 1, y);
+    push(x + 1, y);
+  }
+  for (LONG i = 0; i < count; ++i) {
+    if (!outside[static_cast<size_t>(i)]) pixels[i] = 0x00FFFFFF;
+  }
+}
+
 void PaintPin(HWND button) {
   HWND owner = GetWindow(button, GW_OWNER);
   RECT rect{};
@@ -63,6 +103,7 @@ void PaintPin(HWND button) {
     return;
   }
   HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+  const bool pinned = IsTopmost(owner);
   HFONT font =
       CreateFont(-MulDiv(14, FlutterDesktopGetDpiForHWND(owner), 96), 0, 0, 0,
                  FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -72,8 +113,8 @@ void PaintPin(HWND button) {
   PatBlt(dc, 0, 0, width, height, BLACKNESS);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, RGB(255, 255, 255));
-  DrawText(dc, IsTopmost(owner) ? L"\uE841" : L"\uE718", 1, &rect,
-           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  // The font ships only an outline pin; the pinned state fills its interior.
+  DrawText(dc, L"\uE840", 1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   GdiFlush();
 
   const COLORREF ink = Win32Window::GetCaptionTextColor(owner);
@@ -84,6 +125,7 @@ void PaintPin(HWND button) {
   const int background =
       PtInRect(&rect, cursor) ? (GetCapture() == button ? 48 : 26) : 1;
   auto* pixels = static_cast<uint32_t*>(bits);
+  if (pinned) FillPinInterior(pixels, width, height);
   for (LONG i = 0; i < width * height; ++i) {
     const unsigned int alpha =
         background + (255 - background) * (pixels[i] & 255) / 255;
