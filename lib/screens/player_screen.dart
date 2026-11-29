@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -149,6 +150,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _prefetching = false;
   bool _prefetchQueued = false;
 
+  /// 桌面端无缝连播：下一集预加载播放器（静音、暂停在首帧）。
+  ///
+  /// 只在这台机器是桌面、且没有注入假播放器（测试 / 嵌入）时启用：
+  /// Android 的 `mediacodec_embed` 不能共存两路 Surface，桌面 texture
+  /// 管线则可以，切集时直接换纹理，不用重新 open 当前播放器。
+  Player? _preloadPlayer;
+  VideoController? _preloadController;
+  int? _preloadEpisode;
+  PlaybackBundle? _preloadBundle;
+  StreamInfo? _preloadStream;
+  bool _preloading = false;
+
+  /// 预加载失败过的集号：失败后在当前集内不再反复重试。
+  int? _preloadFailedEpisode;
+
+  /// 预加载窗口：片尾前 8 秒开始，至少剩 1 秒（再晚来不及出首帧）。
+  static const Duration _preloadLead = Duration(seconds: 8);
+  static const Duration _preloadMinRemaining = Duration(seconds: 1);
+
+  /// 连播过渡兜底：解析挂住 / bytevc2 重试时不能一直“冻结帧 + 无控件”。
+  static const Duration _autoAdvanceTimeoutLimit = Duration(seconds: 10);
+  Timer? _autoAdvanceTimeout;
+
   /// 播放进度落盘节流间隔（毫秒）：播放中每 5 秒最多写一次。
   static const int _progressWriteIntervalMs = 5000;
   int _lastProgressWriteAt = 0;
@@ -188,6 +212,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 自然播完自动切集中的防重入（动画期间 completed 可能再次触发）。
   bool _autoAdvancing = false;
+
+  /// 连播过渡：本集播完到下一集真正起播之间为 true。
+  ///
+  /// 片尾 mpv 会先发 playing(false)，旧逻辑把它当成用户暂停而强制唤出
+  /// 控制层，于是每次自动连播交界都会弹出标题栏与进度条。过渡期用它压住
+  /// 这次误判，并让加载圈与暂停浮标一起让位；下一集起播时结束。
+  bool _autoAdvanceTransition = false;
+
+  /// 片尾最后一帧：桌面端自动连播时先盖在画面上，遮住 mpv 重新 open
+  /// 导致的瞬间黑屏；截图失败就退回原来的黑帧表现，不影响播放。
+  ui.Image? _lastFrame;
+  ui.Image? _freezeFrame;
+  bool _capturingFrame = false;
   bool _loading = true;
   bool _controlsVisible = true;
   bool _muted = false;
@@ -293,6 +330,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const Duration _controlsAutoHideDelay = Duration(seconds: 3);
   static const Duration _mobileControlsAutoHideDelay = Duration(seconds: 2);
   Timer? _controlsHideTimer;
+
+  /// 片尾暂停的「补弹」计时：media_kit 播完先发 playing(false)，此刻还不能
+  /// 确定是播完还是用户暂停。先压 350ms，completed 一到就取消；真不是播完
+  /// （例如拖到片尾后手动暂停）再把控制层放出来。
+  Timer? _pendingControlsReveal;
   bool _playing = false;
 
   /// 控制层锁定（防误触）：锁定后所有画面手势与控制层全部禁用，
@@ -334,6 +376,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           defaultTargetPlatform == TargetPlatform.iOS) &&
       MediaQuery.sizeOf(context).shortestSide < 600;
 
+  /// 是否启用第二路预加载实现无缝连播。
+  ///
+  /// 仅桌面且未注入假播放器：widget 测试没有原生解码器，注入的假播放器
+  /// 也不该真的多开一路；Android 的 mediacodec_embed 无法共存两路 Surface。
+  bool get _seamlessPreloadEnabled =>
+      !_isMobilePlatform && widget.environment.platformPlayerFactory == null;
+
   /// 锁定入口是否可用：仅移动端横屏（全屏请求或物理旋转任一成立）。
   /// 竖屏信息流没有锁定诉求，桌面无触摸误触问题，均不提供。
   bool get _lockAvailable =>
@@ -366,6 +415,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (mounted && _playing && !_scrubbing &&
           _miniSeekPreview == null && _controlsVisible) {
         setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  /// 片尾暂停的补弹：先压一小会儿，等 completed 确认是否进入自动连播。
+  ///
+  /// 若 350ms 内没有进入连播过渡（用户拖到片尾后暂停），说明这次暂停不会
+  /// 切集，控制层需要正常出现，否则用户没有入口继续操作。
+  void _scheduleControlsReveal() {
+    _pendingControlsReveal?.cancel();
+    _pendingControlsReveal = Timer(const Duration(milliseconds: 350), () {
+      _pendingControlsReveal = null;
+      if (!mounted || _playing || _autoAdvanceTransition) {
+        return;
+      }
+      if (!_controlsVisible) {
+        setState(() => _controlsVisible = true);
       }
     });
   }
@@ -474,17 +540,131 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
   }
 
+  /// 本集是否已经播到片尾。
+  ///
+  /// media_kit 播完时**先**发 playing(false)、**后**发 completed(true)
+  ///（见 test/support/fake_platform_player.dart），所以不能只看
+  /// [PlayerState.completed]；位置已经贴到片尾同样按播完处理。
+  bool get _atEpisodeEnd {
+    final Player? player = _player;
+    if (player == null) {
+      return false;
+    }
+    if (player.state.completed) {
+      return true;
+    }
+    final Duration total = player.state.duration;
+    return total > Duration.zero &&
+        player.state.position >= total - const Duration(milliseconds: 700);
+  }
+
+  /// 是否还有下一集可连播。
+  bool get _hasNextEpisode =>
+      _episodeCount == 0 || _episode < _episodeCount;
+
+  /// 片尾是否真的会连播下一集。
+  ///
+  /// 关闭自动播放、定时选了「播完本集」、已经是最后一集，这三种情况的
+  /// 暂停仍应正常唤出控制层（用户需要操作），只有自动连播要压住。
+  bool get _autoAdvanceExpected =>
+      _autoPlay && !_sleepTimer.stopsAtEpisodeEnd && _hasNextEpisode;
+
+  /// 片尾前抓一帧，供连播过渡遮挡黑帧；截图失败就维持原样。
+  void _maybeCaptureLastFrame(Duration position) {
+    // 遮罩只在桌面端渲染；手机端不必每集片尾都做一次必然失败的截图。
+    if (!mounted || _isMobilePlatform) {
+      return;
+    }
+    if (_lastFrame != null ||
+        _capturingFrame ||
+        !_autoAdvanceExpected ||
+        _player == null) {
+      return;
+    }
+    final Duration total = _player!.state.duration;
+    if (total <= Duration.zero) {
+      return;
+    }
+    // 提前约 1.2 秒截：太晚会截到 mpv 已经清空的帧。
+    if (position < total - const Duration(milliseconds: 1200)) {
+      return;
+    }
+    unawaited(_captureLastFrame(_player!));
+  }
+
+  Future<void> _captureLastFrame(Player player) async {
+    final int episode = _episode;
+    _capturingFrame = true;
+    try {
+      final Uint8List? bytes = await player.screenshot(format: 'image/jpeg');
+      if (bytes == null || bytes.isEmpty) {
+        return;
+      }
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      if (!mounted || player != _player || episode != _episode) {
+        frame.image.dispose();
+        return;
+      }
+      _lastFrame?.dispose();
+      _lastFrame = frame.image;
+    } catch (error) {
+      // Android 的 mediacodec_embed 或某些流不支持截图：静默退回黑帧。
+      debugPrint('[player] 片尾截图失败: $error');
+    } finally {
+      _capturingFrame = false;
+    }
+  }
+
+  /// 新流就绪后让最后一帧多盖 200ms：等纹理真正出第一帧，避免又闪一下黑。
+  void _scheduleFreezeFrameRelease() {
+    if (_freezeFrame == null) {
+      return;
+    }
+    Future<void>.delayed(const Duration(milliseconds: 200), () {
+      if (!mounted || _freezeFrame == null) {
+        return;
+      }
+      setState(() {
+        _freezeFrame?.dispose();
+        _freezeFrame = null;
+      });
+    });
+  }
+
   /// 播放状态流回调：维护 [_playing] 并驱动控制层自动隐藏。
   void _onPlayingChanged(bool playing) {
     final bool wasPlaying = _playing;
     _playing = playing;
     if (playing) {
+      _pendingControlsReveal?.cancel();
+      _pendingControlsReveal = null;
+      // 开流还没结束（_loading）时先留在过渡态：等 [_boot] 真正就绪再收尾，
+      // 否则起播瞬间会闪一下加载圈。
+      if (!_loading) {
+        _autoAdvanceTransition = false;
+        _autoAdvanceTimeout?.cancel();
+        _autoAdvanceTimeout = null;
+      }
       _scheduleControlsHide();
     } else {
-      // 暂停时常显，方便操作面板。
+      // 暂停时常显，方便操作面板；但片尾自动连播不是用户暂停，控制层
+      // 必须保持收起，否则每次切集都会弹出标题栏和进度条。
       _controlsHideTimer?.cancel();
-      if (mounted && !_controlsVisible) {
-        setState(() => _controlsVisible = true);
+      final bool suppress = shouldSuppressPauseControls(
+        autoPlay: _autoPlay,
+        sleepTimerStopsAtEpisodeEnd: _sleepTimer.stopsAtEpisodeEnd,
+        lastEpisode: _episodeCount > 0 && _episode >= _episodeCount,
+        episodeEnded: _atEpisodeEnd,
+      );
+      if (suppress) {
+        _scheduleControlsReveal();
+      } else {
+        _pendingControlsReveal?.cancel();
+        _pendingControlsReveal = null;
+        if (mounted && !_controlsVisible) {
+          setState(() => _controlsVisible = true);
+        }
       }
     }
     // 播放/暂停切换必须重建：中央暂停浮标的透明度读的是 [_playing]，
@@ -533,15 +713,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final Player player = bundle.player;
     _player = player;
     _controller = bundle.controller;
-    _completedSub = player.stream.completed.listen((bool done) {
-      // 开流中 / 切档中不重复响应，避免 completed 连发时连跳两集。
-      if (done && mounted && !_loading && !_switchingQuality) {
-        _onStreamCompleted();
-      }
-    });
+    _listenCompleted(player);
     _observeProgress(player);
-    // 音轨诊断：mpv 的音频输出/解码报错只会出现在日志里，静默失败时
-    // 表现为「有画面没声音」，因此在 debug 下转发出来便于排查。
+    _listenPlayerLog(player);
+  }
+
+  /// 音轨/解码诊断：mpv 的报错只在日志里，静默失败时表现为「有画面没声音」。
+  void _listenPlayerLog(Player player) {
     player.stream.log.listen((PlayerLog event) {
       if (event.level.contains('error')) {
         debugPrint('[player-audio][${event.level}] ${event.text}');
@@ -642,9 +820,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } catch (_) {}
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _controlsHideTimer?.cancel();
+    _pendingControlsReveal?.cancel();
+    _autoAdvanceTimeout?.cancel();
+    _lastFrame?.dispose();
+    _freezeFrame?.dispose();
     _sleepTimer.dispose();
     _swipeController.dispose();
     _clearPrefetch();
+    _disposePreload();
     _completedSub?.cancel();
     _positionSub?.cancel();
     _playingSub?.cancel();
@@ -661,6 +844,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     super.dispose();
   }
 
+  /// 挂「本集播完」监听；切集 / 提升预加载播放器时复用。
+  void _listenCompleted(Player player) {
+    _completedSub?.cancel();
+    _completedSub = player.stream.completed.listen((bool done) {
+      // 开流中 / 切档中不重复响应，避免 completed 连发时连跳两集。
+      if (done && mounted && !_loading && !_switchingQuality) {
+        _onStreamCompleted();
+      }
+    });
+  }
+
   /// 监听 position 流做节流写入（每 5 秒一次），并捕获暂停节点。
   ///
   /// 切清晰度销毁重建 Player 时由 [_buildPlayer] 重新挂载，旧订阅先取消。
@@ -670,6 +864,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _positionSub = player.stream.position.listen((Duration position) {
       _danmakuClock.value = position;
       _persistProgress();
+      _maybeCaptureLastFrame(position);
+      _maybePreloadNext(position);
     });
     // 弹幕层与播放状态同步：暂停即冻结，恢复后按真实进度继续。
     _danmakuPlaying.value = player.state.playing;
@@ -777,6 +973,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (player == null) {
       return;
     }
+    // 换集 / 换档后，上一集抓的片尾帧与预加载失败标记都不再有效。
+    _lastFrame?.dispose();
+    _lastFrame = null;
+    _preloadFailedEpisode = null;
     final int token = ++_bootToken;
     // 取到本次要播的分集之前为空：这期间若走切档失败兜底，不作废上一集的缓存。
     _resolvedEpisodeId = '';
@@ -860,6 +1060,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           setState(() {
             _loading = false;
             _error = '该集视频编码（bytevc2）暂不支持播放，请稍后重试';
+            _endAutoAdvanceTransition(revealControls: true);
           });
         }
         return;
@@ -937,7 +1138,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_loadDanmaku(episode.id));
 
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() {
+          _loading = false;
+          // 自动连播的过渡到「新流已就绪」为止：控制层保持收起，加载圈
+          // 也不再出现；下一帧起就是正常播放的观感。
+          _autoAdvanceTransition = false;
+        });
+        _autoAdvanceTimeout?.cancel();
+        _autoAdvanceTimeout = null;
+        _scheduleFreezeFrameRelease();
         // 当前集开播后再预解析下一集，避免未观看也消耗解析额度。
         unawaited(_prefetchNext());
       }
@@ -963,6 +1172,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = error.userMessage;
+          _endAutoAdvanceTransition(revealControls: true);
         });
       }
     } catch (error) {
@@ -985,6 +1195,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = '播放失败，请重试';
+          _endAutoAdvanceTransition(revealControls: true);
         });
       }
     }
@@ -1040,6 +1251,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     final Duration resume = player.state.position;
     final bool wasPlaying = player.state.playing;
+    // 换清晰度会重建当前播放器，预加载的下一集也要作废重来。
+    _disposePreload();
     // 换流前落盘当前进度；重建后节流写入会在新流上继续。
     _persistProgress(force: true);
     _switchingQuality = true;
@@ -1137,10 +1350,72 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       case EpisodeEndAction.closeForSleepTimer:
         _closeForSleepTimer();
       case EpisodeEndAction.advance:
-        _onEpisodeCompleted();
+        // 最后一集没有下一集可切，停在片尾并按普通暂停处理。
+        if (_autoAdvanceExpected) {
+          _beginAutoAdvance();
+        }
       case EpisodeEndAction.none:
         break;
     }
+  }
+
+  /// 进入自动连播过渡：立即收起控制层且不做淡出。
+  ///
+  /// 若只靠上面 [_onPlayingChanged] 的压制，控制层本来已经收起时没问题；
+  /// 但用户刚暂停/暂停中播完时它是可见的，这里要让它立刻消失，避免旧标题、
+  /// 旧进度条与下一集集号在同一帧里闪一下。
+  void _beginAutoAdvance() {
+    _autoAdvanceTransition = true;
+    _controlsHideTimer?.cancel();
+    _pendingControlsReveal?.cancel();
+    _pendingControlsReveal = null;
+    // 解析挂住 / bytevc2 重试时不能一直“冻结帧 + 无控件 + 无加载圈”。
+    _autoAdvanceTimeout?.cancel();
+    _autoAdvanceTimeout = Timer(_autoAdvanceTimeoutLimit, () {
+      if (!mounted || !_autoAdvanceTransition) {
+        return;
+      }
+      debugPrint('[player] 连播过渡超时，恢复控制层');
+      setState(() {
+        _endAutoAdvanceTransition(revealControls: true);
+      });
+    });
+    // 预加载播放器已经出好首帧：直接换纹理，既没有黑帧也没有冻结帧。
+    if (_preloadReady) {
+      _freezeFrame?.dispose();
+      _freezeFrame = null;
+      _lastFrame?.dispose();
+      _lastFrame = null;
+      setState(() => _controlsVisible = false);
+      _promotePreload();
+      return;
+    }
+    // 用片尾截到的最后一帧盖住重新 open 的黑帧；没有截图就维持原样。
+    _freezeFrame?.dispose();
+    _freezeFrame = _lastFrame;
+    _lastFrame = null;
+    setState(() => _controlsVisible = false);
+    if (!_onEpisodeCompleted()) {
+      _endAutoAdvanceTransition(revealControls: true);
+      setState(() {});
+    }
+  }
+
+  /// 结束连播过渡。[revealControls] 用于启动失败：错误页不能没有控制栏。
+  void _endAutoAdvanceTransition({bool revealControls = false}) {
+    if (!_autoAdvanceTransition) {
+      return;
+    }
+    _autoAdvanceTransition = false;
+    _autoAdvanceTimeout?.cancel();
+    _autoAdvanceTimeout = null;
+    _pendingControlsReveal?.cancel();
+    _pendingControlsReveal = null;
+    if (revealControls) {
+      _controlsVisible = true;
+    }
+    _freezeFrame?.dispose();
+    _freezeFrame = null;
   }
 
   Future<void> _showSleepTimerSheet() async {
@@ -1244,22 +1519,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 本集自然播完：移动端竖屏先走与手动上滑一致的上滑动画，再切集；
   /// 其余场景（桌面 / 全屏 / 最后一集）沿用直接切集。
-  void _onEpisodeCompleted() {
+  ///
+  /// 返回是否真的启动了切集；没启动时调用方要把连播过渡收掉。
+  bool _onEpisodeCompleted() {
     if (_autoAdvancing) {
-      return;
+      return false;
     }
     if (_episodeCount > 0 && _episode + 1 > _episodeCount) {
-      return;
+      return false;
+    }
+    if (_switchingQuality) {
+      return false;
     }
     if (!_isMobilePlatform || _isWideLayout) {
       _playNext();
-      return;
+      return true;
     }
     _autoAdvancing = true;
     setState(() => _swipeDirection = 1);
     unawaited(
       _commitSwipe(1).whenComplete(() => _autoAdvancing = false),
     );
+    return true;
   }
 
   void _playNext() {
@@ -1270,6 +1551,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_episodeCount > 0 && next > _episodeCount) {
       return;
     }
+    // 下一集已经预加载好：直接换纹理，零黑帧。
+    if (_preloadReady) {
+      _promotePreload();
+      return;
+    }
+    _disposePreload();
     // 切集前把当前集的最终进度落盘（播完时 progress==duration，
     // 该集会自然移出「继续观看」但保留在历史里）。
     _persistProgress(force: true);
@@ -1285,6 +1572,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (previous < 1) {
       return;
     }
+    _disposePreload();
     _persistProgress(force: true);
     setState(() => _episode = previous);
     _boot();
@@ -1300,6 +1588,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _windowBusy = true;
     final bool entering = !_miniPlayer;
     try {
+      // 小窗只展示当前一路视频，预加载的下一集先释放。
+      if (entering) _disposePreload();
       // 先收起完整控制栏，避免缩窗时短暂溢出；恢复时等窗口放大再显示。
       if (entering) setState(() => _miniPlayer = true);
       await _miniPlayerChannel.invokeMethod<void>(
@@ -1549,8 +1839,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     _persistProgress(force: true);
-    // 预取的是上一季的地址，只按集号比对复用，不清掉会播错集。
+    // 预取 / 预加载的是上一季的地址，不清掉会播错集。
     _clearPrefetch();
+    _disposePreload();
     setState(() {
       _activeDrama = dramaForSeason(widget.drama, season);
       _seriesId = season.seriesId;
@@ -1854,8 +2145,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// Android 真机上第二路 `mediacodec_embed` 会抢占视频输出（有声无画），
   /// 而真正稀缺的是解析额度——缓存 bundle 已足够让切集免二次解析。
+  ///
+  /// 所有平台都预取：这里既不建播放器也不碰视频输出，不存在双播放器的
+  /// Surface 冲突；Windows 之前被 `_isMobilePlatform` 挡掉，导致每次自动
+  /// 连播都要现场取址（一次网络往返 + 可能的 1s/3s/6s 重试），换集明显卡顿。
   Future<void> _prefetchNext() async {
-    if (!_kEnablePrefetch || !_isMobilePlatform || _isWideLayout) {
+    if (!_kEnablePrefetch) {
       return;
     }
     final int next = nextPreloadEpisode(_episode, _episodeCount);
@@ -1882,7 +2177,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final PlaybackBundle bundle = await ref
           .read(playbackRepositoryProvider)
           .resolve(info.id);
-      if (!mounted || !_isMobilePlatform || _isWideLayout) {
+      if (!mounted) {
         return;
       }
       if (_episode != next - 1 || seriesId != _seriesId) {
@@ -1905,6 +2200,231 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _clearPrefetch() {
     _prefetchedBundle = null;
     _prefetchedEpisode = null;
+  }
+
+  /// 临近片尾时预加载下一集：只建第二路播放器、静音暂停在首帧。
+  void _maybePreloadNext(Duration position) {
+    if (!_seamlessPreloadEnabled) {
+      return;
+    }
+    final Player? player = _player;
+    if (player == null) {
+      return;
+    }
+    final Duration total = player.state.duration;
+    if (total <= Duration.zero) {
+      return;
+    }
+    final Duration remaining = total - position;
+    // 已经有预加载：只在用户明显往回拖（离开片尾窗口）时释放，
+    // 片尾那一刻 remaining 归零不能误释放。
+    if (_preloadPlayer != null) {
+      if (remaining > _preloadLead + const Duration(seconds: 2)) {
+        _disposePreload();
+      }
+      return;
+    }
+    if (!shouldStartPreload(
+      enabled: _seamlessPreloadEnabled,
+      alreadyPreloaded: false,
+      preloading: _preloading,
+      miniPlayer: _miniPlayer,
+      switchingQuality: _switchingQuality,
+      loading: _loading,
+      failedThisEpisode: _preloadFailedEpisode == _episode + 1,
+      autoAdvanceExpected: _autoAdvanceExpected,
+      remaining: remaining,
+      lead: _preloadLead,
+      minimum: _preloadMinRemaining,
+    )) {
+      return;
+    }
+    unawaited(_preloadNext());
+  }
+
+  Future<void> _preloadNext() async {
+    final int next = _episode + 1;
+    if (_episodeCount > 0 && next > _episodeCount) {
+      return;
+    }
+    final EpisodeInfo? info = _episodeByNumber(next);
+    if (info == null) {
+      // 没有分集信息也记一笔，避免 8 秒窗口里每次 position 回调都重试。
+      _preloadFailedEpisode = next;
+      return;
+    }
+    _preloading = true;
+    Player? player;
+    try {
+      final PlaybackBundle bundle =
+          _prefetchedEpisode == next && _prefetchedBundle != null
+          ? _prefetchedBundle!
+          : await ref.read(playbackRepositoryProvider).resolve(info.id);
+      if (!mounted || !_seamlessPreloadEnabled || _episode != next - 1) {
+        return;
+      }
+      final StreamInfo chosen = _pickStream(bundle, _currentStream);
+      if (chosen.url.isEmpty) {
+        _preloadFailedEpisode = next;
+        return;
+      }
+      final PlayerBundle created = widget.environment.createPlayer(
+        videoOutputConfiguration(VideoOutputMode.texture),
+      );
+      player = created.player;
+      final VideoController? controller = created.controller;
+      if (controller == null) {
+        _preloadFailedEpisode = next;
+        await player.dispose();
+        return;
+      }
+      await player.setVolume(0);
+      await player.setRate(_rate);
+      if (bundle.hasKey) {
+        await (player.platform as dynamic).setProperty(
+          'demuxer-lavf-o',
+          'decryption_key=${bundle.contentKeyHex}',
+        );
+      }
+      await (player.platform as dynamic).setProperty(
+        'user-agent',
+        kCdnUserAgent,
+      );
+      await player.open(Media(chosen.url));
+      // open 会按 play 默认开始播；立刻静音暂停，只保留首帧供切换。
+      await player.setVolume(0);
+      await player.pause();
+      // 给解码器一点时间把首帧真正画进纹理。
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!mounted || !_seamlessPreloadEnabled || _episode != next - 1) {
+        return;
+      }
+      _disposePreload();
+      _preloadPlayer = player;
+      _preloadController = controller;
+      _preloadEpisode = next;
+      _preloadBundle = bundle;
+      _preloadStream = chosen;
+      player = null; // 所有权交给预加载字段
+      if (mounted) {
+        setState(() {});
+      }
+    } catch (error) {
+      // 预加载失败不打扰正片：片尾仍走原来的重新 open 路径。
+      _preloadFailedEpisode = next;
+      debugPrint('[player] 下一集预加载失败: $error');
+    } finally {
+      if (player != null) {
+        try {
+          await player.dispose();
+        } catch (_) {}
+      }
+      _preloading = false;
+    }
+  }
+
+  bool get _preloadReady =>
+      _preloadPlayer != null &&
+      _preloadController != null &&
+      shouldPromotePreload(
+        hasPreload: true,
+        preloadEpisode: _preloadEpisode,
+        currentEpisode: _episode,
+      );
+
+  void _disposePreload() {
+    final Player? player = _preloadPlayer;
+    _preloadPlayer = null;
+    _preloadController = null;
+    _preloadEpisode = null;
+    _preloadBundle = null;
+    _preloadStream = null;
+    if (player != null) {
+      unawaited(_stopAndDisposePreload(player));
+    }
+  }
+
+  /// 先 await stop 再 dispose：两个命令都异步，直接连发会竞争。
+  Future<void> _stopAndDisposePreload(Player player) async {
+    try {
+      await player.stop();
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
+
+  /// 把预加载播放器提升为当前集：纹理已经在画首帧，因此没有黑帧。
+  void _promotePreload() {
+    final Player? nextPlayer = _preloadPlayer;
+    final VideoController? nextController = _preloadController;
+    final int? nextEpisode = _preloadEpisode;
+    final PlaybackBundle? bundle = _preloadBundle;
+    final StreamInfo? stream = _preloadStream;
+    if (nextPlayer == null || nextController == null || nextEpisode == null) {
+      return;
+    }
+    final EpisodeInfo? info = _episodeByNumber(nextEpisode);
+    _autoAdvanceTimeout?.cancel();
+    _autoAdvanceTimeout = null;
+    _persistProgress(force: true);
+    final Player? oldPlayer = _player;
+    _completedSub?.cancel();
+    _completedSub = null;
+    _positionSub?.cancel();
+    _positionSub = null;
+    _playingSub?.cancel();
+    _playingSub = null;
+    _videoParamsSub?.cancel();
+    _videoParamsSub = null;
+    _cachedOpenErrorSub?.cancel();
+    _cachedOpenErrorSub = null;
+    _preloadPlayer = null;
+    _preloadController = null;
+    _preloadEpisode = null;
+    _preloadBundle = null;
+    _preloadStream = null;
+    _lastFrame?.dispose();
+    _lastFrame = null;
+    _freezeFrame?.dispose();
+    _freezeFrame = null;
+    setState(() {
+      _player = nextPlayer;
+      _controller = nextController;
+      _episode = nextEpisode;
+      _bundle = bundle;
+      _currentStream = stream;
+      _resolvedEpisodeId = info?.id ?? '';
+      _preferredDefinition = stream?.definition ?? _preferredDefinition;
+      _loading = false;
+      _error = null;
+      _autoAdvanceTransition = false;
+      _controlsVisible = false;
+    });
+    _listenCompleted(nextPlayer);
+    _observeProgress(nextPlayer);
+    _listenPlayerLog(nextPlayer);
+    nextPlayer.setVolume(_muted ? 0 : _volume * 100);
+    nextPlayer.setRate(_rate);
+    // 预加载时 open 后立刻 pause，位置可能停在 0.1s 左右；显式回 0，
+    // 保证每次连播都从下一集开头开始。
+    unawaited(nextPlayer.seek(Duration.zero));
+    nextPlayer.play();
+    if (info != null) {
+      unawaited(_loadDanmaku(info.id));
+    }
+    // 旧播放器已经停在片尾；稍等一帧再释放，避免切纹理时抢音频设备。
+    if (oldPlayer != null) {
+      Future<void>.delayed(const Duration(milliseconds: 300), () async {
+        try {
+          await oldPlayer.stop();
+        } catch (_) {}
+        try {
+          await oldPlayer.dispose();
+        } catch (_) {}
+      });
+    }
+    unawaited(_prefetchNext());
   }
 
   /// 单步 seek（桌面 ←/→ 快捷键用）：在当前位置上叠加
@@ -2237,8 +2757,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           )
         : null;
     final Widget? miniPlayerControls = _miniPlayer ? _buildMiniPlayerControls() : null;
+    // 连播过渡期间控制层必须完全收起（含小窗的加载/错误兜底）。
     final bool showControls =
-        _controlsVisible || (_miniPlayer && (_loading || _error != null));
+        !_autoAdvanceTransition &&
+        (_controlsVisible || (_miniPlayer && (_loading || _error != null)));
 
     return CallbackShortcuts(
       bindings: _shortcutBindings,
@@ -2381,6 +2903,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       // PlatformView，放进 Positioned/Transform/嵌套 Stack
                       // 都会导致整块黑屏。只有拖动位移非 0 时才切到嵌套层。
                       if (_swipeDy == 0) ...<Widget>[
+                        // 下一集预加载画面：先藏在当前画面后面，纹理持续
+                        // 出帧；切集时把它提升为主画面，直接换 key 显示。
+                        if (_preloadController != null && !_isMobilePlatform)
+                          IgnorePointer(
+                            child: Center(
+                              child: Video(
+                                key: ValueKey<VideoController>(
+                                  _preloadController!,
+                                ),
+                                controller: _preloadController!,
+                                controls: NoVideoControls,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                          ),
+                        // 黑底隔断：两集画幅不同时，当前集的上下黑边不会
+                        // 露出下一集的首帧。
+                        if (_preloadController != null && !_isMobilePlatform)
+                          const Positioned.fill(
+                            child: ColoredBox(
+                              color: AppTokens.playerBackground,
+                            ),
+                          ),
                         if (_controller == null ||
                             (_currentStream == null &&
                                 (_loading || _error != null)))
@@ -2392,6 +2937,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           IgnorePointer(
                             child: Center(
                               child: Video(
+                                key: ValueKey<VideoController>(_controller!),
                                 controller: _controller!,
                                 controls: NoVideoControls,
                                 fit: BoxFit.contain,
@@ -2466,12 +3012,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             onPanStart: (_) => _miniPlayerChannel.invokeMethod<void>('drag'),
                           ),
                         ),
-                      if (_loading) const _CenteredStatus(loading: true),
+                      // 桌面自动连播：重新 open 期间先盖住最后一帧，避免黑屏。
+                      // 手机竖屏的连播走整页上滑动画，不叠这层。
+                      if (_freezeFrame != null && !_isMobilePlatform)
+                        Positioned.fill(
+                          child: ColoredBox(
+                            color: AppTokens.playerBackground,
+                            child: RawImage(
+                              image: _freezeFrame,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ),
+                      // 连播过渡期间不显示加载圈：片尾到下一集起播之间只该
+                      // 保留画面，不该出现"正在加载一集"的观感。
+                      if (_loading && !_autoAdvanceTransition)
+                        const _CenteredStatus(loading: true),
                       if (_error != null)
                         _CenteredStatus(message: _error!, onRetry: _boot),
                       AnimatedOpacity(
+                        key: const Key('player-controls'),
                         opacity: showControls ? 1 : 0,
-                        duration: const Duration(milliseconds: 160),
+                        // 过渡期不走淡出：旧标题/进度条一帧都不该露出来。
+                        duration: _autoAdvanceTransition
+                            ? Duration.zero
+                            : const Duration(milliseconds: 160),
                         child: IgnorePointer(
                           ignoring: !showControls,
                           child: miniPlayerControls ?? DecoratedBox(
@@ -2658,7 +3223,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 mobile: _isMobilePlatform,
                                 hasPlayer: _player != null,
                                 playing: _playing,
-                                loading: _loading,
+                                // 连播过渡不算暂停，别闪一下中央播放图标。
+                                loading: _loading || _autoAdvanceTransition,
                                 hasError: _error != null,
                               )
                               ? 1
@@ -3003,6 +3569,61 @@ int nextPreloadEpisode(int current, int count) {
     return 0;
   }
   return current + 1;
+}
+
+/// 片尾暂停是否要压住控制层（不弹标题与进度条）。
+///
+/// 只有「确实会连播」且「暂停来自片尾」时才压；最后一集、关自动播放、
+/// 定时「播完本集」都要正常唤出控制层。
+@visibleForTesting
+bool shouldSuppressPauseControls({
+  required bool autoPlay,
+  required bool sleepTimerStopsAtEpisodeEnd,
+  required bool lastEpisode,
+  required bool episodeEnded,
+}) {
+  return episodeEnded &&
+      autoPlay &&
+      !sleepTimerStopsAtEpisodeEnd &&
+      !lastEpisode;
+}
+
+/// 是否应该开始预加载下一集。
+@visibleForTesting
+bool shouldStartPreload({
+  required bool enabled,
+  required bool alreadyPreloaded,
+  required bool preloading,
+  required bool miniPlayer,
+  required bool switchingQuality,
+  required bool loading,
+  required bool failedThisEpisode,
+  required bool autoAdvanceExpected,
+  required Duration remaining,
+  Duration lead = const Duration(seconds: 8),
+  Duration minimum = const Duration(seconds: 1),
+}) {
+  if (!enabled ||
+      alreadyPreloaded ||
+      preloading ||
+      miniPlayer ||
+      switchingQuality ||
+      loading ||
+      failedThisEpisode ||
+      !autoAdvanceExpected) {
+    return false;
+  }
+  return remaining <= lead && remaining >= minimum;
+}
+
+/// 预加载播放器是否可以提升为当前集。
+@visibleForTesting
+bool shouldPromotePreload({
+  required bool hasPreload,
+  required int? preloadEpisode,
+  required int currentEpisode,
+}) {
+  return hasPreload && preloadEpisode == currentEpisode + 1;
 }
 
 /// 上下滑松手方向：1 = 下一集，-1 = 上一集，0 = 回弹。
@@ -4102,3 +4723,4 @@ class _EpisodePick {
   final String seriesId;
   final int number;
 }
+
