@@ -235,6 +235,11 @@ PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改�
 - [Flutter](https://flutter.dev) / [Riverpod](https://riverpod.dev)
 - [linux.do](https://linux.do/) — 开发者交流社区
 
+### 代码贡献
+
+- [@ELDment](https://github.com/ELDment) — Windows 悬浮小窗、桌面窗口置顶
+- [@tinkerbellqwq](https://github.com/tinkerbellqwq) — 自动连播体验、桌面端无黑帧切集、Windows 小窗拖动
+
 ---
 
 如果这个项目对你有帮助，欢迎点个 Star ⭐
