@@ -167,6 +167,13 @@ gh api repos/Sxuan-Coder/open-apex-drama/releases/latest --jq '.tag_name, .name'
 **权限要求**：`publish` job 使用仓库默认 `GITHUB_TOKEN`，需 `contents: write`
 （已在 workflow 中声明）。不再需要跨仓 PAT。
 
+### 贡献者头像（随发版刷新）
+
+`.github/workflows/contributors.yml`：同样由 `v*.*.*` tag 触发（也可手动触发），
+按 GitHub 贡献者接口重写 README「代码贡献」一段（`<!-- contributors:start/end -->`
+之间）的头像列表并提交到 `master`；名单没变则不提交。**不要手改这两个标记之间的
+内容**，下次发版会被覆盖；要调整样式改工作流里的模板。
+
 常见失败：
 
 | 现象 | 原因 | 处理 |
