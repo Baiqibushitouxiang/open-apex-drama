@@ -30,25 +30,37 @@ try {
     #    crashes in MSVCP140!mtx_do_lock because MSVC 17.10+ changed the
     #    constexpr std::mutex ABI. Ship the CRT of the toolchain that built the
     #    binaries instead of trusting the target machine.
+    #    CI note: GitHub's windows-latest ships both the IDE and Build Tools, so
+    #    scan every VC-enabled install (-all) and take the newest CRT, instead of
+    #    trusting a single "-latest" hit.
     $vcRuntime = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    $crtDir = $null
+    $redistRoots = @()
     if (Test-Path $vswhere) {
-        $vsPath = & $vswhere -latest -products "*" `
+        $vsPaths = & $vswhere -all -products "*" `
             -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
             -property installationPath 2>$null
-        if ($vsPath) {
-            $crtDir = Get-ChildItem (Join-Path $vsPath "VC\Redist\MSVC") -Directory -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending |
-                ForEach-Object {
-                    Get-ChildItem (Join-Path $_.FullName "x64\Microsoft.VC14*.CRT") -Directory -ErrorAction SilentlyContinue
-                } |
-                Select-Object -First 1 |
-                Select-Object -ExpandProperty FullName
+        foreach ($vsPath in $vsPaths) {
+            $redist = Join-Path $vsPath "VC\Redist\MSVC"
+            if (Test-Path $redist) { $redistRoots += $redist }
         }
     }
+    if ($env:VCToolsRedistDir -and (Test-Path $env:VCToolsRedistDir)) {
+        $redistRoots += $env:VCToolsRedistDir
+    }
+    $crtCandidates = @()
+    foreach ($root in $redistRoots) {
+        foreach ($version in Get-ChildItem $root -Directory -ErrorAction SilentlyContinue) {
+            $crtCandidates += Get-ChildItem (Join-Path $version.FullName "x64\Microsoft.VC14*.CRT") `
+                -Directory -ErrorAction SilentlyContinue
+        }
+    }
+    $crtDir = $crtCandidates |
+        Sort-Object -Property @{ Expression = { $_.Parent.Name } } -Descending |
+        Select-Object -First 1 |
+        Select-Object -ExpandProperty FullName
     if (-not $crtDir) {
-        throw "VC++ redistributable not found (vswhere/VC\Redist); cannot bundle app-local CRT"
+        throw "VC++ redistributable not found (vswhere / VCToolsRedistDir); cannot bundle app-local CRT"
     }
     foreach ($dll in $vcRuntime) {
         $source = Join-Path $crtDir $dll
