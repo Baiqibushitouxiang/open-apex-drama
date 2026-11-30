@@ -95,7 +95,8 @@ class SleepTimerSheet extends StatelessWidget {
                   crossAxisCount: 3,
                   mainAxisSpacing: 10,
                   crossAxisSpacing: 10,
-                  childAspectRatio: 2.4,
+                  // 格子高度固定：横屏时面板虽宽，按钮不会跟着拉成大方块。
+                  mainAxisExtent: _cellHeight,
                 ),
                 itemCount: SleepTimerOption.values.length,
                 itemBuilder: (BuildContext context, int index) {
@@ -232,4 +233,7 @@ const double _maxTextScale = 1.3;
 
 /// 与播放页顶栏其它方形图标按钮同高，未开启时同宽（图标 20 + 两侧留白）。
 const double _entryHeight = 36;
+
+/// 选项格子高度，与竖屏下原先 2.4 宽高比算出的高度一致。
+const double _cellHeight = 44;
 const double _idlePadding = 8;

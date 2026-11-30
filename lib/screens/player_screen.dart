@@ -1805,16 +1805,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 播放页底部弹层统一容器（选集 / 清晰度 / 倍速共用同款样式）。
   Future<T?> _showPlayerSheet<T>({required WidgetBuilder builder}) {
+    // 手机横屏时屏幕又宽又矮，弹层限宽居中，选项才不会被拉成大方块。
+    // 判据与 [_isMobilePlatform] 一致用 shortestSide：主流手机横屏宽度
+    // 普遍超过 720（844/851/932），按宽度判会把它们全漏掉。
+    final Size size = MediaQuery.sizeOf(context);
+    final bool phoneLandscape =
+        size.width > size.height && size.shortestSide < 600;
     return showModalBottomSheet<T>(
       context: context,
       backgroundColor: AppTokens.immersiveSurface,
       isScrollControlled: true,
+      constraints: phoneLandscape
+          ? const BoxConstraints(maxWidth: _phoneSheetMaxWidth)
+          : null,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: builder,
     );
   }
+
+  /// 手机横屏时底部弹层的最大宽度。
+  static const double _phoneSheetMaxWidth = 460;
 
   /// 移动端播放设置：右栏「设置」和长按中间共用同一入口。
   void _showPlayerActions() {

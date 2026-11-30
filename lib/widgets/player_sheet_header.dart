@@ -26,8 +26,10 @@ class PlayerSheetHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // 副标题可收缩：大字号或窄屏下省略，不把关闭按钮顶出屏幕。
-          Flexible(
+          // 副标题占满标题右侧的剩余宽度并可收缩：大字号或窄屏下省略，
+          // 不把关闭按钮顶出屏幕。这里不能再加 Spacer——Flexible 与 Spacer
+          // 的 flex 都是 1，会把剩余宽度对半分，关闭按钮就飘到中间。
+          Expanded(
             child: Text(
               subtitle,
               maxLines: 1,
@@ -38,7 +40,6 @@ class PlayerSheetHeader extends StatelessWidget {
               ),
             ),
           ),
-          const Spacer(),
           IconButton(
             tooltip: '关闭',
             onPressed: () => Navigator.of(context).pop(),
