@@ -748,9 +748,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     super.initState();
     _history = ref.read(historyProvider.notifier);
     _lifecycle = AppLifecycleListener(
-      onHide: () => _persistProgress(force: true),
+      // 息屏 / 最小化：落盘失败只记日志，不能反过来打断应用生命周期回调。
+      onHide: _persistProgressSafe,
+      // 关窗请求必须等落盘完成，但落盘失败也绝不能取消退出。
       onExitRequested: () async {
-        await _persistProgress(force: true);
+        try {
+          await _persistProgress(force: true);
+        } catch (error) {
+          debugPrint('[player] 退出前进度落盘失败: $error');
+        }
         return ui.AppExitResponse.exit;
       },
     );
@@ -891,9 +897,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_ensureWindowInteractive());
     }
     // 退出前的最后一次进度落盘（fire-and-forget，不阻塞销毁）。
-    try {
-      _persistProgress(force: true);
-    } catch (_) {}
+    _persistProgressSafe();
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _controlsHideTimer?.cancel();
     _pendingControlsReveal?.cancel();
@@ -1002,10 +1006,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  /// 关键节点（息屏 / 退出 / 销毁）的强制落盘：吞掉异常只记日志。
+  ///
+  /// [_persistProgress] 是 async 的，直接 `try { ... } catch` 捕不到任何
+  /// 东西——异常装在返回的 Future 里。这些调用点又都在不能失败的位置
+  /// （销毁、生命周期回调、退出请求），所以统一在这里收口。
+  void _persistProgressSafe() {
+    unawaited(
+      _persistProgress(force: true).catchError((Object error) {
+        debugPrint('[player] 进度落盘失败: $error');
+      }),
+    );
+  }
+
   /// 写入观看进度：seriesId / 集号 / 集标题 / 已播秒数 / 总秒数。
   ///
   /// [force] 为 true 时跳过节流（暂停 / 切集 / 切清晰度 / 退出等关键
   /// 节点）；尚未解析出有效时长且未开播时不写，避免覆盖已有进度。
+  /// 开流中（[_loading]）与错误页（[_error]）一律不写：此时 position /
+  /// duration 都不可信，写了反而会把已有进度冲成 0。
   Future<void> _persistProgress({bool force = false}) async {
     final Player? player = _player;
     if (player == null || _loading || _error != null) {
@@ -1449,12 +1468,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       }
       final current = seasons.where((s) => s.seriesId == _seriesId).firstOrNull;
-      if (current == null) return;
+      if (current == null) {
+        // 单季剧、或 seriesId 与季列表对不上：没有可续播的下一季。
+        debugPrint('[player] 季末续播跳过：当前季不在季列表里($_seriesId)');
+        return;
+      }
       final next = seasons.where((s) => s.index == current.index + 1).firstOrNull;
       if (next != null && next.episodeCount > 0 && next.seriesId.isNotEmpty) {
         _switchKeepsControlsHidden = !_controlsVisible || _controlsLocked;
         _switchSeason(next);
       }
+    } catch (error) {
+      // 续播失败只能放弃本次：片尾已经停住，用户仍可手动选集切季。
+      debugPrint('[player] 季末续播失败: $error');
     } finally {
       _lookingForNextSeason = false;
     }
