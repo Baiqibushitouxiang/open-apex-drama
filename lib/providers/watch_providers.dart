@@ -30,7 +30,9 @@ class HistoryNotifier extends AsyncNotifier<List<WatchSnapshot>> {
     final WatchStore store = await ref.read(watchStoreProvider.future);
     await _seedDemoData(store);
     await store.upsertHistory(entry);
-    state = AsyncData<List<WatchSnapshot>>(store.history());
+    if (ref.mounted) {
+      state = AsyncData<List<WatchSnapshot>>(store.history());
+    }
   }
 
   /// 单条删除历史。

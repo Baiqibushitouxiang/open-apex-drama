@@ -52,6 +52,7 @@ class FakePlatformPlayer extends PlatformPlayer {
       position: Duration.zero,
       duration: episodeDuration,
     );
+    completedController.add(false);
     _emitPlaying(play);
   }
 

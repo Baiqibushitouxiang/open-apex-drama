@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:apexduanju/data/mock_data.dart';
+import 'package:apexduanju/data/local/watch_store.dart';
 import 'package:apexduanju/data/remote/openhongguo_service.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/data/repository/repositories.dart';
 import 'package:apexduanju/models/playback.dart';
+import 'package:apexduanju/models/series_detail.dart';
 import 'package:apexduanju/player/player_environment.dart';
 import 'package:apexduanju/providers/data_providers.dart';
 import 'package:apexduanju/screens/player_screen.dart';
@@ -169,6 +171,34 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  testWidgets('季末续播下一季，退出后保留实际看到的季、集和进度', (tester) async {
+    final last = mockHero.episodeTitles.isEmpty ? 6 : mockHero.episodeTitles.length;
+    final next = mockDramas.firstWhere((d) => d.id != mockHero.id);
+    final detail = SeriesDetailData(drama: mockHero, isMultiSeason: true, seasons: [
+      SeasonInfo(seriesId: next.id, title: next.title, index: 2, episodeCount: next.episodes),
+      SeasonInfo(seriesId: mockHero.id, title: mockHero.title, index: 1, episodeCount: last),
+    ]);
+    await harness.pump(tester, episodeNumber: last, detail: detail);
+    final player = harness.player;
+    player.tickPosition(nearEnd);
+    player.emitEpisodeEnd();
+    await harness.settle(tester);
+    expect(find.text(next.title), findsWidgets);
+    expect((await WatchStore.load()).history().first.seriesId, next.id);
+    player.emitEpisodeEnd();
+    await harness.settle(tester);
+    player.tickPosition(const Duration(seconds: 2));
+    await tester.pump();
+    player.tickPosition(const Duration(seconds: 4));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    final history = (await WatchStore.load()).history();
+    expect(history.first.seriesId, next.id);
+    expect(history.first.lastEpisodeNumber, 2);
+    expect(history.first.progressSeconds, 4);
+    expect(history.firstWhere((entry) => entry.seriesId == mockHero.id).lastEpisodeNumber, last);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('最后一集播完回到普通暂停观感，不再开流', (WidgetTester tester) async {
     final int lastEpisode = mockHero.episodeTitles.isEmpty
         ? 6
@@ -239,6 +269,7 @@ class _Harness {
     WidgetTester tester, {
     PlaybackRepository? playback,
     int episodeNumber = 1,
+    SeriesDetailData? detail,
   }) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -246,6 +277,8 @@ class _Harness {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          if (detail != null)
+            seriesDetailProvider(mockHero.id).overrideWith((ref) async => detail),
           catalogRepositoryProvider.overrideWithValue(MockCatalogRepository()),
           playbackRepositoryProvider.overrideWithValue(
             playback ?? MockPlaybackRepository(),

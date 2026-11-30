@@ -176,6 +176,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 播放进度落盘节流间隔（毫秒）：播放中每 5 秒最多写一次。
   static const int _progressWriteIntervalMs = 5000;
   int _lastProgressWriteAt = 0;
+  late final HistoryNotifier _history;
+  late final AppLifecycleListener _lifecycle;
+  bool _lookingForNextSeason = false;
 
   /// 用户最近一次选择的清晰度；切集后尽量保持同一档位。
   String _preferredDefinition = '';
@@ -702,6 +705,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   @override
   void initState() {
     super.initState();
+    _history = ref.read(historyProvider.notifier);
+    _lifecycle = AppLifecycleListener(
+      onHide: () => _persistProgress(force: true),
+      onExitRequested: () async {
+        await _persistProgress(force: true);
+        return ui.AppExitResponse.exit;
+      },
+    );
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     _swipeController = AnimationController(
       vsync: this,
@@ -810,6 +821,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _pendingTapTimer?.cancel();
     if (_miniPlayer) {
       unawaited(_miniPlayerChannel.invokeMethod<void>('exit').catchError(
@@ -949,9 +961,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// [force] 为 true 时跳过节流（暂停 / 切集 / 切清晰度 / 退出等关键
   /// 节点）；尚未解析出有效时长且未开播时不写，避免覆盖已有进度。
-  void _persistProgress({bool force = false}) {
+  Future<void> _persistProgress({bool force = false}) async {
     final Player? player = _player;
-    if (player == null) {
+    if (player == null || _loading || _error != null) {
       return;
     }
     final int now = DateTime.now().millisecondsSinceEpoch;
@@ -960,21 +972,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     final int positionSeconds = player.state.position.inSeconds;
     final int durationSeconds = player.state.duration.inSeconds;
-    if (positionSeconds <= 0 && durationSeconds <= 0) {
+    if (positionSeconds <= 0 && (!force || durationSeconds <= 0)) {
       return;
     }
-    _lastProgressWriteAt = now;
-    ref
-        .read(historyProvider.notifier)
-        .upsertWatchProgress(
-          snapshotFromDrama(
-            _activeDrama,
-            episodeNumber: _episode,
-            episodeTitle: _titleForEpisode(_episode),
-            progressSeconds: positionSeconds,
-            durationSeconds: durationSeconds,
-          ),
-        );
+    _lastProgressWriteAt = positionSeconds > 0 ? now : 0;
+    await _history.upsertWatchProgress(
+      snapshotFromDrama(
+        _activeDrama,
+        episodeNumber: _episode,
+        episodeTitle: _titleForEpisode(_episode),
+        progressSeconds: positionSeconds,
+        durationSeconds: durationSeconds,
+      ),
+    );
   }
 
   /// 拉取分集 → resolve → 设密钥 → open 的完整启动链路。
@@ -1167,6 +1177,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _autoAdvanceTimeout?.cancel();
         _autoAdvanceTimeout = null;
         _scheduleFreezeFrameRelease();
+        _lastProgressWriteAt = 0;
+        unawaited(_persistProgress(force: true));
         // 当前集开播后再预解析下一集，避免未观看也消耗解析额度。
         unawaited(_prefetchNext());
       }
@@ -1370,12 +1382,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       case EpisodeEndAction.closeForSleepTimer:
         _closeForSleepTimer();
       case EpisodeEndAction.advance:
-        // 最后一集没有下一集可切，停在片尾并按普通暂停处理。
         if (_autoAdvanceExpected) {
           _beginAutoAdvance();
+        } else if (!_hasNextEpisode) {
+          unawaited(_advanceSeasonAtEnd());
         }
       case EpisodeEndAction.none:
         break;
+    }
+  }
+
+  Future<void> _advanceSeasonAtEnd() async {
+    if (_lookingForNextSeason) return;
+    final int token = _bootToken;
+    _lookingForNextSeason = true;
+    try {
+      final List<SeasonInfo> seasons = await _loadSeasons();
+      if (!mounted || _route?.isActive != true || token != _bootToken ||
+          !_autoPlay || _sleepTimer.stopsAtEpisodeEnd || _sleepTimerClosing ||
+          _player?.state.completed != true) {
+        return;
+      }
+      final current = seasons.where((s) => s.seriesId == _seriesId).firstOrNull;
+      if (current == null) return;
+      final next = seasons.where((s) => s.index == current.index + 1).firstOrNull;
+      if (next != null && next.episodeCount > 0 && next.seriesId.isNotEmpty) {
+        _switchKeepsControlsHidden = !_controlsVisible || _controlsLocked;
+        _switchSeason(next);
+      }
+    } finally {
+      _lookingForNextSeason = false;
     }
   }
 
@@ -2449,6 +2485,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
     _listenCompleted(nextPlayer);
     _observeProgress(nextPlayer);
+    unawaited(_persistProgress(force: true));
     _listenPlayerLog(nextPlayer);
     nextPlayer.setVolume(_muted ? 0 : _volume * 100);
     nextPlayer.setRate(_rate);
