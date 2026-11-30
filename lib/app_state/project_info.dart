@@ -11,4 +11,8 @@ const String projectRepoShort = '$projectRepoOwner/$projectRepoName';
 const String projectAuthorName = projectRepoOwner;
 const String projectAuthorUrl = 'https://github.com/$projectRepoOwner';
 
+/// 应用官网（README 徽章与「关于我们」页共用）。
+const String projectWebsiteUrl = 'https://apexdrama.sxapex.com';
+const String projectWebsiteShort = 'apexdrama.sxapex.com';
+
 const String projectSlogan = '让好剧触手可及';

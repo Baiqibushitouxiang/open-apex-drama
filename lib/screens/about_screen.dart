@@ -67,6 +67,14 @@ class _AboutScreenState extends State<AboutScreen> {
                         onTap: () => openInBrowser(context, projectRepoUrl),
                       ),
                       SettingTile(
+                        icon: Icons.language_rounded,
+                        title: '应用官网',
+                        value: projectWebsiteShort,
+                        iconSize: 20,
+                        onTap: () =>
+                            openInBrowser(context, projectWebsiteUrl),
+                      ),
+                      SettingTile(
                         icon: Icons.person_outline_rounded,
                         title: '作者',
                         value: projectAuthorName,
@@ -137,19 +145,12 @@ class _BrandCard extends StatelessWidget {
     final AppColors colors = context.colors;
     return Column(
       children: <Widget>[
-        Container(
-          width: 88,
-          height: 88,
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: colors.hairline, width: 0.8),
-            boxShadow: colors.softShadow,
-          ),
-          child: Image.asset(
-            'assets/images/logo.png',
-            fit: BoxFit.cover,
-          ),
+        // 透明版 logo 直接铺在页面底色上，不再加方框和描边。
+        Image.asset(
+          'assets/images/logo-transparent-sizes/logo-transparent-512.png',
+          width: 104,
+          height: 104,
+          fit: BoxFit.contain,
         ),
         const SizedBox(height: 14),
         Text(

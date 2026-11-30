@@ -59,12 +59,18 @@ class SettingTile extends StatelessWidget {
                     trailing!
                   else ...<Widget>[
                     if (value != null) ...<Widget>[
-                      Text(
-                        value!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.2,
-                          color: colors.textSecondary,
+                      // 窄屏下较长的值（仓库地址 / 官网域名）需要自己让位，
+                      // 否则整行 Row 会溢出。
+                      Flexible(
+                        child: Text(
+                          value!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.2,
+                            color: colors.textSecondary,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 4),
