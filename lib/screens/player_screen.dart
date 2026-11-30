@@ -337,6 +337,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Timer? _pendingControlsReveal;
   bool _playing = false;
 
+  /// 手动切集（上滑 / 下一集按钮 / 选集面板 / 滚轮 / 快捷键）期间是否保持
+  /// 控制层收起。
+  ///
+  /// 切集时播放器会先发一次 playing(false)，按用户暂停处理会把控制层弹出来。
+  /// 切集前控制层本来收起（见 [_playNext]），这一路暂停就不该唤出它；
+  /// 切集前可见（用户正在操作）则照常显示。只在开流期间（[_loading]）
+  /// 生效：启动失败或起播后都回到「暂停常显」。
+  bool _switchKeepsControlsHidden = false;
+
+  bool get _pauseByEpisodeSwitch =>
+      _switchKeepsControlsHidden && _loading;
+
   /// 控制层锁定（防误触）：锁定后所有画面手势与控制层全部禁用，
   /// 仅锁图标可点解锁。仅移动端横屏提供入口（竖屏与桌面无此态）。
   bool _controlsLocked = false;
@@ -370,7 +382,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 走原布局，widget 测试则能直接覆盖移动分支。macOS/Linux 桌面不在
   /// 发版范围，按桌面处理。
   /// 平板（shortestSide ≥ 600）不按手机处理：与 Windows 端一致走桌面
-  /// 布局——底部完整控制行、下一集面板，不做胶囊右栏与竖屏手势。
+  /// 布局——底部完整控制行、下一集面板，不做胶囊右栏与上下滑手势。
   bool get _isMobilePlatform =>
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) &&
@@ -637,6 +649,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final bool wasPlaying = _playing;
     _playing = playing;
     if (playing) {
+      _switchKeepsControlsHidden = false;
       _pendingControlsReveal?.cancel();
       _pendingControlsReveal = null;
       // 开流还没结束（_loading）时先留在过渡态：等 [_boot] 真正就绪再收尾，
@@ -659,6 +672,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
       if (suppress) {
         _scheduleControlsReveal();
+      } else if (_pauseByEpisodeSwitch) {
+        // 手动切集引起的暂停：保持收起，新集起播后照常计时隐藏。
+        _pendingControlsReveal?.cancel();
+        _pendingControlsReveal = null;
       } else {
         _pendingControlsReveal?.cancel();
         _pendingControlsReveal = null;
@@ -1563,7 +1580,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 切集前把当前集的最终进度落盘（播完时 progress==duration，
     // 该集会自然移出「继续观看」但保留在历史里）。
     _persistProgress(force: true);
-    setState(() => _episode = next);
+    setState(() {
+      _switchKeepsControlsHidden = !_controlsVisible;
+      _episode = next;
+    });
     _boot();
   }
 
@@ -1577,7 +1597,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     _disposePreload();
     _persistProgress(force: true);
-    setState(() => _episode = previous);
+    setState(() {
+      _switchKeepsControlsHidden = !_controlsVisible;
+      _episode = previous;
+    });
     _boot();
   }
 
@@ -2027,7 +2050,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _onVerticalDragStart(DragStartDetails details) {
-    if (!_isMobilePlatform || _isWideLayout) {
+    if (!_isMobilePlatform) {
       return;
     }
     // 作废上一次未完成的提交/回弹，避免旧动画在松手后继续改集号。
@@ -2036,7 +2059,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details) {
-    if (!_isMobilePlatform || _isWideLayout) {
+    if (!_isMobilePlatform) {
       return;
     }
     final double height = MediaQuery.sizeOf(context).height;
@@ -2055,7 +2078,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _onVerticalDragEnd(DragEndDetails details) {
-    if (!_isMobilePlatform || _isWideLayout) {
+    if (!_isMobilePlatform) {
       return;
     }
     final double height = MediaQuery.sizeOf(context).height;
@@ -2766,6 +2789,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final double screenHeight = MediaQuery.sizeOf(context).height;
     // 锁定态：除锁角标外全部手势禁用（识别器直接不注册，最干净）。
     final bool locked = _controlsLocked;
+    // 移动端（竖屏 / 横屏）上下滑跟手切集；锁定态与小窗不注册。
+    final bool swipeToSwitch = _isMobilePlatform && !locked && !_miniPlayer;
     final bool canEnterMiniPlayer =
         _isWindowsPlatform &&
         !_loading &&
@@ -2861,16 +2886,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 onHorizontalDragCancel: locked || _miniPlayer
                     ? null
                     : _endScrub,
-                // 移动端竖屏：上下滑跟手切集；全屏/桌面仍走原有手势。
-                // 不在这些平台注册竖向识别器，避免抢走长按 2x。
-                onVerticalDragStart: compactControls
-                    ? _onVerticalDragStart
-                    : null,
-                onVerticalDragUpdate: compactControls
-                    ? _onVerticalDragUpdate
-                    : null,
-                onVerticalDragEnd: compactControls ? _onVerticalDragEnd : null,
-                onVerticalDragCancel: !compactControls
+                // 移动端竖屏 / 横屏：上下滑跟手切集（同一阈值与松手判定）。
+    // 桌面不注册竖向识别器，仍走下方 Listener 的位移比对，也避免抢走长按。
+    onVerticalDragStart: swipeToSwitch ? _onVerticalDragStart : null,
+    onVerticalDragUpdate: swipeToSwitch ? _onVerticalDragUpdate : null,
+    onVerticalDragEnd: swipeToSwitch ? _onVerticalDragEnd : null,
+    onVerticalDragCancel: !swipeToSwitch
                     ? null
                     : () {
                         _swipeToken++;
@@ -2894,8 +2915,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     if (_controlsLocked) {
                       return; // 锁定态禁用滑动切集。
                     }
-                    if (_miniPlayer || (_isMobilePlatform && !isWide)) {
-                      return; // 竖向切集交给跟手动画
+                    if (_miniPlayer || _isMobilePlatform) {
+                      return; // 移动端竖向切集交给跟手动画
                     }
                     if (start == null) {
                       return;
@@ -2925,7 +2946,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       // 子节点。Android mediacodec_embed 的 Video 是原生
                       // PlatformView，放进 Positioned/Transform/嵌套 Stack
                       // 都会导致整块黑屏。只有拖动位移非 0 时才切到嵌套层。
-                      if (_swipeDy == 0) ...<Widget>[
+                      // 移动端横屏只让过渡封面滑动、当前画面不动：横屏画面
+                      // 占满全屏，整体平移时 mediacodec_embed 的黑块会先于
+                      // 封面露出来，表现成「一碰就黑」。
+                      if (_swipeDy == 0 || _isMobilePlatform) ...<Widget>[
                         // 下一集预加载画面：先藏在当前画面后面，纹理持续
                         // 出帧；切集时把它提升为主画面，直接换 key 显示。
                         if (_preloadController != null && !_isMobilePlatform)
@@ -3007,7 +3031,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       // 上滑（下一集）不再挂第二路 Video：Android 的
                       // mediacodec_embed 抢占视频输出会导致有声无画。
                       // 过渡期间用封面，松手后由 _boot 走缓存重开。
-                      if (_swipeDirection > 0 && !isWide)
+                      if (_swipeDirection > 0 && !_miniPlayer)
                         Positioned.fill(
                           child: Transform.translate(
                             offset: Offset(0, screenHeight + _swipeDy),
@@ -3018,7 +3042,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ),
                         ),
                       // 下滑（上一集）同样用封面从顶部进入。
-                      if (_swipeDirection < 0 && !isWide)
+                      if (_swipeDirection < 0 && !_miniPlayer)
                         Positioned.fill(
                           child: Transform.translate(
                             offset: Offset(0, -screenHeight + _swipeDy),
