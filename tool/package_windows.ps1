@@ -50,8 +50,10 @@ try {
     }
     $crtCandidates = @()
     foreach ($root in $redistRoots) {
-        foreach ($version in Get-ChildItem $root -Directory -ErrorAction SilentlyContinue) {
-            $crtCandidates += Get-ChildItem (Join-Path $version.FullName "x64\Microsoft.VC14*.CRT") `
+        # Do not name this $version: it would clobber the app version parsed above
+        # and every artifact name would come out wrong.
+        foreach ($redistVersion in Get-ChildItem $root -Directory -ErrorAction SilentlyContinue) {
+            $crtCandidates += Get-ChildItem (Join-Path $redistVersion.FullName "x64\Microsoft.VC14*.CRT") `
                 -Directory -ErrorAction SilentlyContinue
         }
     }
@@ -71,6 +73,11 @@ try {
     Write-Host "==> Bundled VC++ runtime $crtVersion ($($vcRuntime -join ', '))"
 
     # 4. Portable zip (whole folder: exe + dll + data, all required)
+    #    Guard against anything overwriting $version above: a wrong artifact name
+    #    only surfaces later in the release job as "no matches found".
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Unexpected artifact version '$version' (expected x.y.z)"
+    }
     New-Item -ItemType Directory -Force -Path (Join-Path $repoRoot "dist") | Out-Null
     $zipPath = Join-Path $repoRoot "dist\ApexDrama-$version-windows-x64.zip"
     Compress-Archive -Path (Join-Path $releaseDir "*") -DestinationPath $zipPath -Force
