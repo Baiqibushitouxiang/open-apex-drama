@@ -64,6 +64,37 @@ void main() {
       expect(list.last.seriesId, 'b');
     });
 
+    test('起播占位记录不会冲掉同一集上已有的进度', () async {
+      final WatchStore store = await WatchStore.load();
+      await store.upsertHistory(
+        _entry('a', episode: 5, progress: 90, duration: 120, at: 1000),
+      );
+      // 播放页起播瞬间会写一条 progress=0 的占位记录，只为记住看到哪一集。
+      await store.upsertHistory(
+        _entry('a', episode: 5, progress: 0, duration: 120, at: 2000),
+      );
+
+      final WatchSnapshot entry = store.history().single;
+      expect(entry.lastEpisodeNumber, 5);
+      expect(entry.progressSeconds, 90);
+      expect(entry.lastWatchAt, 2000);
+      expect(entry.isInProgress, isTrue);
+    });
+
+    test('换集时以较新的记录为准，不继承上一集的进度', () async {
+      final WatchStore store = await WatchStore.load();
+      await store.upsertHistory(
+        _entry('a', episode: 5, progress: 90, duration: 120, at: 1000),
+      );
+      await store.upsertHistory(
+        _entry('a', episode: 6, progress: 0, duration: 120, at: 2000),
+      );
+
+      final WatchSnapshot entry = store.history().single;
+      expect(entry.lastEpisodeNumber, 6);
+      expect(entry.progressSeconds, 0);
+    });
+
     test('history is capped at 100 entries, oldest dropped', () async {
       final WatchStore store = await WatchStore.load();
       for (int i = 0; i < WatchStore.historyLimit + 10; i++) {

@@ -177,10 +177,45 @@ WatchSnapshot snapshotFromDrama(
   );
 }
 
+/// 合并两条同一 seriesId 的观看记录（[incoming] 与已有的 [existing]）。
+///
+/// 基准是 `lastWatchAt` 较新的一条（决定集号、标题、封面与排序时间），
+/// 但**同一集内的已播秒数只增不减**。
+///
+/// 为什么需要这条：播放页在起播瞬间会写一条 `progressSeconds = 0` 的占位
+/// 记录（为了立刻记住"看到哪一集"）。如果整条覆盖，会把另一台设备上看到
+/// 一半的进度冲成 0——而 [WatchSnapshot.isInProgress] 要求 `progress > 0`，
+/// 那部剧会同时从两台设备的「继续观看」里消失。WebDAV 合并按 `lastWatchAt`
+/// 新者胜，同样会把 0 赢过来，所以本地写入与云端合并必须共用这一条规则。
+///
+/// 集号不同时不合并进度：用户换了集，就是新的一集从零开始算，此时以较新
+/// 的记录为准（与同步的「新者胜」语义一致）。
+///
+/// 代价：同一集从头重看时，进度条会停在旧的高点直到追平。这是有意的取舍——
+/// 丢进度（整部剧掉出「继续观看」）比进度不倒退严重得多，而且播放器目前
+/// 并不按历史进度回跳，只影响展示。
+WatchSnapshot mergeWatchSnapshot(WatchSnapshot incoming, WatchSnapshot existing) {
+  final bool incomingWins = incoming.lastWatchAt >= existing.lastWatchAt;
+  final WatchSnapshot newer = incomingWins ? incoming : existing;
+  final WatchSnapshot older = incomingWins ? existing : incoming;
+  if (newer.lastEpisodeNumber != older.lastEpisodeNumber) {
+    return newer;
+  }
+  if (newer.progressSeconds >= older.progressSeconds) {
+    return newer;
+  }
+  return newer.copyWith(
+    progressSeconds: older.progressSeconds,
+    durationSeconds: newer.durationSeconds > 0
+        ? newer.durationSeconds
+        : older.durationSeconds,
+  );
+}
+
 /// 观看数据本地存储：历史 + 收藏，SharedPreferences JSON 持久化。
 ///
 /// - 历史按 seriesId 去重（重复观看顶到最新）、[lastWatchAt] 倒序、
-///   上限 [historyLimit] 条；
+///   上限 [historyLimit] 条；同一条重复写入按 [mergeWatchSnapshot] 合并；
 /// - 收藏为快照列表（同字段、无进度），toggleFavorite 已收藏则移除；
 /// - 「继续观看」= 历史里 progress>0 且未播完的条目（时间倒序）。
 ///
@@ -290,9 +325,18 @@ class WatchStore {
   }
 
   /// 写入 / 更新播放进度：去重、时间倒序、裁剪到上限后落盘。
+  ///
+  /// 同一部剧已存在时按 [mergeWatchSnapshot] 合并而不是整条替换：起播瞬间
+  /// 写入的 `progress = 0` 占位记录不会冲掉同一集上已有的进度。
   Future<void> upsertHistory(WatchSnapshot entry) async {
-    _history.removeWhere((WatchSnapshot e) => e.seriesId == entry.seriesId);
-    _history.add(entry);
+    final int index = _history.indexWhere(
+      (WatchSnapshot e) => e.seriesId == entry.seriesId,
+    );
+    if (index < 0) {
+      _history.add(entry);
+    } else {
+      _history[index] = mergeWatchSnapshot(entry, _history[index]);
+    }
     _sortByTime(_history);
     if (_history.length > historyLimit) {
       _history.removeRange(historyLimit, _history.length);

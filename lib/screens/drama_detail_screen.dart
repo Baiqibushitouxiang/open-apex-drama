@@ -40,9 +40,9 @@ class DramaDetailScreen extends ConsumerStatefulWidget {
 
 class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
   int _tabIndex = 0;
-  int _episode = 1;
+  int? _selectedEpisode;
 
-  /// 选中的季；-1 表示尚未选择，跟随详情数据的 currentSeason（第 1 季）。
+  /// 未手动选季时跟随最近观看记录，没有记录则采用详情页默认季。
   int _seasonIndex = -1;
 
   void _selectSeason(int index) {
@@ -51,8 +51,8 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     }
     setState(() {
       _seasonIndex = index;
-      // 换季后分集列表会重新加载，选集回到第 1 集。
-      _episode = 1;
+      // 让新季使用自己的观看记录。
+      _selectedEpisode = null;
     });
   }
 
@@ -72,14 +72,15 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     final List<SeasonInfo> seasons = detail?.seasons ?? const <SeasonInfo>[];
     final bool showSeasons =
         detail != null && detail.isMultiSeason && seasons.isNotEmpty;
+    final history = ref.watch(historyProvider).value ?? const <WatchSnapshot>[];
     int seasonIndex = _seasonIndex;
     if (showSeasons && (seasonIndex < 0 || seasonIndex >= seasons.length)) {
-      // 默认选中第 1 季（currentSeason），数据异常时退回首项。
-      final SeasonInfo current = detail.currentSeason ?? seasons.first;
-      seasonIndex = seasons.indexOf(current);
-      if (seasonIndex < 0) {
-        seasonIndex = 0;
-      }
+      final latest = history.where(
+        (entry) => seasons.any((season) => season.seriesId == entry.seriesId),
+      ).firstOrNull;
+      seasonIndex = latest == null
+          ? seasons.indexOf(detail.currentSeason ?? seasons.first)
+          : seasons.indexWhere((season) => season.seriesId == latest.seriesId);
     }
 
     // 真实分集：多季剧按选中季的 seriesId 拉取，其余情况用剧 id；
@@ -88,6 +89,11 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
         showSeasons ? seasons[seasonIndex].seriesId : drama.id;
     final AsyncValue<List<EpisodeInfo>> episodesAsync =
         ref.watch(episodesProvider(episodesSeriesId));
+    final seen = history.where((entry) => entry.seriesId == episodesSeriesId).firstOrNull;
+    final episodeCount = showSeasons ? seasons[seasonIndex].episodeCount : drama.episodes;
+    final int episode = _selectedEpisode ??
+        (seen != null && seen.lastEpisodeNumber >= 1 &&
+                seen.lastEpisodeNumber <= episodeCount ? seen.lastEpisodeNumber : 1);
     // 收藏态与追剧页共用同一 store，状态天然联动。
     final bool isFavorite = ref.watch(isFavoriteProvider(drama.id));
     final double horizontal = horizontalPagePadding(context) < 20
@@ -185,9 +191,9 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                               _EpisodeSection(
                                 episodes: episodesAsync.value,
                                 isLoading: episodesAsync.isLoading,
-                                selectedEpisode: _episode,
+                                selectedEpisode: episode,
                                 onSelect: (int episode) =>
-                                    setState(() => _episode = episode),
+                                    setState(() => _selectedEpisode = episode),
                                 // 季切换并入选集区：一个区域里先选季、再选集。
                                 seasons: showSeasons
                                     ? seasons
@@ -199,14 +205,22 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                 fallbackEpisodes: showSeasons
                                     ? seasons[seasonIndex].episodeCount
                                     : drama.episodes,
-                                onPlay: () => openPlayer(
-                                  context,
-                                  dramaForSeason(
-                                    drama,
-                                    showSeasons ? seasons[seasonIndex] : null,
-                                  ),
-                                  episodeNumber: _episode,
-                                ),
+                                onPlay: () async {
+                                  await openPlayer(
+                                    context,
+                                    dramaForSeason(
+                                      drama,
+                                      showSeasons ? seasons[seasonIndex] : null,
+                                    ),
+                                    episodeNumber: episode,
+                                  );
+                                  if (mounted) {
+                                    setState(() {
+                                      _selectedEpisode = null;
+                                      _seasonIndex = -1;
+                                    });
+                                  }
+                                },
                               )
                             else
                               // 详情里的集数要跟当前选中的季一致，
