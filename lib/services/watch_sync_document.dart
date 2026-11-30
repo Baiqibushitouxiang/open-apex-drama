@@ -250,11 +250,14 @@ List<WatchSnapshot> _mergeEntries(
 ) {
   final Map<String, WatchSnapshot> byId = <String, WatchSnapshot>{};
   // 远端先放、本地后放：时间相同时保留本地对象。
+  // 同一条记录必须走 [mergeWatchSnapshot] 而不是整条取新——起播占位写入的
+  // progress=0 会被「新者胜」直接赢过来，把另一台设备上看到一半的进度冲成 0。
+  // 本地写入与云端合并共用同一条规则，否则修好一边会被另一边覆盖回去。
   for (final WatchSnapshot entry in <WatchSnapshot>[...remote, ...local]) {
     final WatchSnapshot? existing = byId[entry.seriesId];
-    if (existing == null || entry.lastWatchAt >= existing.lastWatchAt) {
-      byId[entry.seriesId] = entry;
-    }
+    byId[entry.seriesId] = existing == null
+        ? entry
+        : mergeWatchSnapshot(entry, existing);
   }
   byId.removeWhere(
     (String id, WatchSnapshot entry) =>

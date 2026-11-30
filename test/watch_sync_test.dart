@@ -98,6 +98,42 @@ void main() {
       expect(merged.history.single.progressSeconds, 88);
     });
 
+    test('起播占位不会把另一台设备的同集进度冲成 0', () {
+      // local 是刚起播的那台（progress=0 但时间更新），remote 是看到一半的那台。
+      final SyncDocument merged = mergeSyncDocuments(
+        _doc(
+          history: <WatchSnapshot>[
+            _entry('a', episode: 5, progress: 0, at: base),
+          ],
+        ),
+        _doc(
+          history: <WatchSnapshot>[
+            _entry('a', episode: 5, progress: 90, at: base - 1000),
+          ],
+        ),
+      );
+      expect(merged.history.single.lastEpisodeNumber, 5);
+      expect(merged.history.single.progressSeconds, 90);
+      expect(merged.history.single.lastWatchAt, base);
+    });
+
+    test('跨集仍以较新的记录为准，不被合并规则拖住', () {
+      final SyncDocument merged = mergeSyncDocuments(
+        _doc(
+          history: <WatchSnapshot>[
+            _entry('a', episode: 6, progress: 0, at: base),
+          ],
+        ),
+        _doc(
+          history: <WatchSnapshot>[
+            _entry('a', episode: 5, progress: 90, at: base - 1000),
+          ],
+        ),
+      );
+      expect(merged.history.single.lastEpisodeNumber, 6);
+      expect(merged.history.single.progressSeconds, 0);
+    });
+
     test('tombstone newer than the record removes it', () {
       final SyncDocument merged = mergeSyncDocuments(
         _doc(history: <WatchSnapshot>[_entry('a', at: base - 1000)]),
@@ -255,6 +291,34 @@ void main() {
 
       expect(phone.history(), isEmpty);
       expect(desktop.history(), isEmpty);
+    });
+
+    test('起播占位同步后不会把另一台设备上看到一半的进度冲掉', () async {
+      final _FakeWebDavClient client = _FakeWebDavClient();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+
+      // 手机：看到第 5 集 90%。
+      final WatchStore phone = WatchStore.inMemory(
+        history: <WatchSnapshot>[
+          _entry('a', episode: 5, progress: 90, at: now - 2000),
+        ],
+      );
+      await WatchSyncService(config: client.config, client: client).sync(phone);
+
+      // 桌面：打开同一集，起播瞬间写入 progress=0 的占位记录。
+      final WatchStore desktop = WatchStore.inMemory(
+        history: <WatchSnapshot>[_entry('a', episode: 5, progress: 0, at: now)],
+      );
+      await WatchSyncService(
+        config: client.config,
+        client: client,
+      ).sync(desktop);
+      expect(desktop.history().single.progressSeconds, 90);
+
+      // 手机再同步一次，也不能被云端的 0 反噬。
+      await WatchSyncService(config: client.config, client: client).sync(phone);
+      expect(phone.history().single.progressSeconds, 90);
+      expect(phone.history().single.lastEpisodeNumber, 5);
     });
 
     test('corrupt remote file aborts instead of overwriting', () async {
