@@ -357,9 +357,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _unlockVisible = false;
   Timer? _unlockHideTimer;
 
+  /// 指针是否停在解锁角标上：停住时不再计时隐藏，否则刚要点的按钮会自己消失。
+  bool _unlockHovered = false;
+
   void _showWindowsUnlock() {
     if (!_unlockVisible) setState(() => _unlockVisible = true);
     _unlockHideTimer?.cancel();
+    if (_unlockHovered) {
+      return;
+    }
     _unlockHideTimer = Timer(_controlsAutoHideDelay, () {
       if (mounted) setState(() => _unlockVisible = false);
     });
@@ -574,6 +580,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _unlockHideTimer?.cancel();
     setState(() {
       _controlsLocked = !_controlsLocked;
+      // 角标可能在建/销毁时被指针「压着」，重置悬停态避免状态卡住。
+      _unlockHovered = false;
       if (_controlsLocked) {
         _controlsVisible = false;
         _controlsHideTimer?.cancel();
@@ -3372,10 +3380,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           child: SafeArea(
                             child: Padding(
                               padding: const EdgeInsets.only(left: 8, top: 52),
-                              child: _GlassSquareButton(
-                                icon: Icons.lock_rounded,
-                                tooltip: '解除锁定',
-                                onPressed: _toggleLock,
+                              // 指针停在角标上时取消自动隐藏：否则「移过去正要
+                              // 点」的那 3 秒一到，唯一能解锁的按钮会自己消失。
+                              child: MouseRegion(
+                                onEnter: (PointerEnterEvent _) {
+                                  _unlockHovered = true;
+                                  _unlockHideTimer?.cancel();
+                                },
+                                onExit: (PointerExitEvent _) {
+                                  _unlockHovered = false;
+                                  if (_controlsLocked) _showWindowsUnlock();
+                                },
+                                child: _GlassSquareButton(
+                                  icon: Icons.lock_rounded,
+                                  tooltip: '解除锁定',
+                                  onPressed: _toggleLock,
+                                ),
                               ),
                             ),
                           ),
