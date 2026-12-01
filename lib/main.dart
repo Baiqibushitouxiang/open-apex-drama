@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +14,7 @@ import 'app_state/playback_prefs.dart';
 import 'app_state/profile.dart';
 import 'dev/perf_probe.dart';
 import 'providers/data_providers.dart';
+import 'services/diagnostic_log.dart';
 
 /// 编译期数据源开关：`--dart-define=USE_MOCK=true` 时启动即用 Mock 数据
 /// （桌面开发等场景）；缺省仍为 SDK 直连，Android 行为不变。
@@ -26,6 +29,19 @@ class _MockFirstDataModeNotifier extends DataModeNotifier {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final DiagnosticLog diagnostics = DiagnosticLog.instance;
+  final onFlutterError = FlutterError.onError;
+  FlutterError.onError = (FlutterErrorDetails details) {
+    diagnostics.recordAppError(AppDiagnosticError.framework, details.stack);
+    onFlutterError?.call(details);
+  };
+  final dispatcher = PlatformDispatcher.instance;
+  final onPlatformError = dispatcher.onError;
+  dispatcher.onError = (Object error, StackTrace stack) {
+    diagnostics.recordAppError(AppDiagnosticError.unhandled, stack);
+    return onPlatformError?.call(error, stack) ?? false;
+  };
+  diagnostics.record('app_start');
   // window_manager（播放页窗口全屏用）要求在 runApp 前初始化。
   // 该插件只有桌面实现：Android 上调用其 channel 会抛 MissingPluginException
   // 且发生在 runApp 之前 → 黑屏（v1.1.0 线上事故），必须按平台 gating。
@@ -38,6 +54,7 @@ Future<void> main() async {
     // Windows 桌面壳阶段尚未引入 media_kit_libs_windows_video，libmpv-2.dll
     // 缺失时 ensureInitialized 会抛异常。降级放行让 UI 壳照常启动；播放
     // 内核依赖补齐后此处自然恢复成功，无需改回。Android/iOS 不受影响。
+    diagnostics.record('media_kit_init_failed');
     debugPrint('MediaKit.ensureInitialized skipped: $error');
   }
   // 性能探针：只在 --dart-define=PERF_PROBE=true 时接管启动，正常包不受影响。

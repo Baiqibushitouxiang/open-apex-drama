@@ -46,6 +46,7 @@ class _FeedMedia {
     required this.bundle,
     required this.stream,
     required this.episodeCount,
+    this.probe,
   });
 
   final String dramaId;
@@ -57,10 +58,14 @@ class _FeedMedia {
   final StreamInfo stream;
   final int episodeCount;
 
+  /// 这一路播放器的诊断探针（未启用诊断时为 null），随播放器释放。
+  final PlayerProbe? probe;
+
   /// 首帧渲染完成前，页面继续盖封面，避免黑屏。
   bool ready = false;
 
   Future<void> dispose() async {
+    probe?.release();
     try {
       await player.stop();
     } catch (_) {}
@@ -236,7 +241,10 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       return;
     }
     final int token = _loadToken;
-    final _FeedMedia? media = await _prepareMedia(next);
+    final _FeedMedia? media = await _prepareMedia(
+      next,
+      role: PlayerRole.preload,
+    );
     if (!mounted || token != _loadToken || !widget.active) {
       await media?.dispose();
       return;
@@ -305,12 +313,17 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
     }
   }
 
-  Future<_FeedMedia?> _prepareMedia(Drama drama) async {
+  Future<_FeedMedia?> _prepareMedia(
+    Drama drama, {
+    PlayerRole role = PlayerRole.main,
+  }) async {
     Player? player;
+    PlayerProbe? probe;
     try {
       final repo = ref.read(playbackRepositoryProvider);
       final List<EpisodeInfo> episodes = await repo.episodes(drama.id);
       if (episodes.isEmpty) {
+        _logFeedFailure(PlayerOpenFailure.noStream);
         return null;
       }
       final EpisodeInfo first = episodes.firstWhere(
@@ -321,12 +334,16 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       final StreamInfo? stream = bundle.preferred ??
           (bundle.streams.isEmpty ? null : bundle.streams.first);
       if (stream == null || stream.url.isEmpty) {
+        _logFeedFailure(PlayerOpenFailure.noStream);
         return null;
       }
       final PlayerBundle created = widget.environment.createPlayer(
         videoOutputConfiguration(defaultVideoOutputMode()),
+        entry: PlayerEntry.watchFeed,
+        role: role,
       );
       player = created.player;
+      probe = created.probe;
       return _FeedMedia(
         dramaId: drama.id,
         player: created.player,
@@ -334,13 +351,24 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         bundle: bundle,
         stream: stream,
         episodeCount: episodes.length,
+        probe: created.probe,
       );
     } catch (_) {
+      _logFeedFailure(PlayerOpenFailure.exception);
+      probe?.release();
       try {
         await player?.dispose();
       } catch (_) {}
       return null;
     }
+  }
+
+  /// 看剧流开流失败的固定类别；原始错误文本不进入日志。
+  void _logFeedFailure(PlayerOpenFailure failure) {
+    widget.environment.diagnosticSink?.record(
+      'feed_open_failure',
+      <String, Object>{'failure': failure},
+    );
   }
 
   Future<bool> _openMedia(
@@ -371,6 +399,9 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         },
       );
       if (!rendered) {
+        media.probe?.note('player_open_failure', <String, Object>{
+          'failure': PlayerOpenFailure.firstFrame,
+        });
         return false;
       }
       if (autoplay) {
@@ -380,8 +411,15 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         await media.player.pause();
         await media.player.setVolume(0);
       }
+      media.probe?.note('player_opened', <String, Object>{
+        'autoplay': autoplay,
+        'encrypted': media.bundle.hasKey,
+      });
       return true;
     } catch (_) {
+      media.probe?.note('player_open_failure', <String, Object>{
+        'failure': PlayerOpenFailure.exception,
+      });
       return false;
     }
   }
@@ -404,6 +442,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       _current = promoted;
       _next = null;
       _loadToken++;
+      promoted.probe?.setRole(PlayerRole.main);
       if (mounted) {
         setState(() {});
       }
