@@ -4,8 +4,7 @@
 
 <a href="https://trendshift.io/repositories/367301?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-367301" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/367301/daily?language=Dart" alt="Sxuan-Coder%2Fopen-apex-drama | Trendshift" width="250" height="55"></a>
 
-[![Android](https://img.shields.io/badge/Android-下载_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-下载-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
+![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS-3DDC84?style=flat)
 [![Downloads](https://img.shields.io/github/downloads/Sxuan-Coder/open-apex-drama/total?style=for-the-badge&color=FFD559)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue?style=for-the-badge)](https://www.gnu.org/licenses/agpl-3.0)
 [![官网](https://img.shields.io/badge/官网-apexdrama.sxapex.com-FF6B9D?style=for-the-badge&logo=googlechrome&logoColor=white)](https://apexdrama.sxapex.com)
@@ -42,8 +41,8 @@
 
 ## 功能
 
-免登录、匿名设备直连，无需账号即可看全站。Android 与 Windows 双端共用一套代码，
-功能对等。
+免登录、匿名设备直连，无需账号即可看全站。支持 Android、iOS、Windows 与 macOS，
+四个平台共用一套 Flutter 代码，提供内容浏览、播放与观看数据同步。
 
 ### 内容浏览
 
@@ -65,11 +64,11 @@
 - **弹幕**：独立播放层，开关、字号、速度、出现位置（滚动 / 顶部 / 底部）可调，
   点选立即生效
 
-### 桌面增强（Windows）
+### 桌面增强（Windows / macOS）
 
 - **键盘快捷键**：空格播放/暂停，←/→ 快退快进 10 秒，↑/↓ 或 PageUp/PageDown 切集，
   F 全屏，M 静音，Esc 退出全屏或小窗
-- **小窗模式**：悬浮小窗继续播放，边看边做别的
+- **小窗模式（Windows）**：悬浮小窗继续播放，边看边做别的
 - **窗口全屏与自适应布局**：宽窗口左侧导航，窄窗口底部导航
 
 ### 观看数据与多设备同步
@@ -95,6 +94,23 @@
 
 - Android 7.0+
 - Windows 10 / 11（x64）
+- iOS 15.0+
+- macOS 13.0+（Universal 通用包，原生支持 Intel x86_64 与 Apple Silicon arm64）
+
+## 下载与安装
+
+前往 [Releases](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest) 选择对应平台的安装包。
+
+- **Android**：下载 APK，按系统提示允许安装。
+- **Windows**：下载 setup.exe 安装器，或解压便携版 zip 后运行。
+- **iOS**：下载未签名 IPA，使用 AltStore、SideStore 或 Sideloadly 自签安装。
+  已在 Mac 上的 iOS 模拟器验证播放与基本使用正常。
+- **macOS**：下载 macos-universal.zip，将 ApexDrama.app 拖入「应用程序」。
+  包采用 ad-hoc 签名、未做 Apple 公证；首次打开被系统拦截时，在终端执行：
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/ApexDrama.app
+  ```
 
 ## 从源码构建
 
@@ -104,6 +120,8 @@ flutter run                            # 调试运行
 flutter build apk --release --split-per-abi   # Android 安装包
 flutter build windows                  # Windows 产物
 powershell -ExecutionPolicy Bypass -File tool\package_windows.ps1  # Windows 打包（zip + 安装器）
+flutter build ios --release --no-codesign    # iOS 未签名应用（需在 Mac 上构建）
+./tool/package_macos.sh                     # macOS 通用包（需在 Mac 上构建）
 ```
 
 环境要求与签名配置见 [docs/build.md](docs/build.md)。
@@ -111,7 +129,8 @@ powershell -ExecutionPolicy Bypass -File tool\package_windows.ps1  # Windows 打
 ### SDK 说明
 
 SDK 为水果平台短剧的非官方第三方库（Apache-2.0），通过 git 依赖引用自维护 fork
-（含预编译原生库与最新播放协议修复），Android / iOS / Windows 源码构建均完整可用。
+（含预编译原生库与最新播放协议修复），支持 Android / iOS / Windows；macOS 通过
+Runner 内的 Swift 通道接入同一 SDK 的 Go 静态库。
 
 ## 参与贡献
 
@@ -125,6 +144,7 @@ SDK 为水果平台短剧的非官方第三方库（Apache-2.0），通过 git �
 | Flutter | 稳定版，Dart SDK `^3.13.7`（以 `pubspec.yaml` 为准），CI 使用 3.47.9 |
 | Android | Android SDK 与构建工具链，JDK 17；`flutter doctor` 全绿即可 |
 | Windows | Visual Studio 2022，勾选「使用 C++ 的桌面开发」工作负载 |
+| iOS / macOS | Mac + 完整 Xcode + CocoaPods；macOS SDK 静态库构建还需要 Go |
 | Git | 依赖里有 git 仓库形式的 SDK，需要能访问 GitHub |
 
 安装好 Flutter 后先确认环境：
@@ -196,7 +216,7 @@ PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改�
 - `flutter analyze` 零 issue
 - `flutter test` 全量 215 个用例通过
 - Android 模拟器实测：锁定后手势不响应（见下图）
-- 未在真机验证：iOS
+- iOS 模拟器实测：播放与基本使用正常
 ```
 
 ## 开源协议

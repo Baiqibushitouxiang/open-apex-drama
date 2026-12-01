@@ -206,8 +206,7 @@ jobs:
           if-no-files-found: error
 
   # 未签名 iOS 包：只做构建与附带发布，签名由使用者用 AltStore / SideStore /
-  # Sideloadly 完成。iOS 的渲染与加密流解密链路尚未在真机验证，
-  # 发布说明里会明确标注「未经测试」。
+  # Sideloadly 完成。发布说明保留自签安装指引。
   ios:
     name: Build unsigned iOS IPA
     runs-on: macos-15
@@ -294,19 +293,16 @@ jobs:
           echo "--- NOTES.md ---"
           cat NOTES.md
 
-      # 固定追加，不依赖 updates.json 是否写了这一节：iOS 包未经真机验证，
-      # 必须在每次发版说明里显式标注，避免被当成可用的正式版本。
-      - name: Append the iOS disclaimer
+      # 固定追加 iOS 自签安装指引。
+      - name: Append the iOS installation note
         run: |
           ver="${{ steps.v.outputs.name }}"
           {
             echo ""
-            echo "## iOS（未测试）"
+            echo "## iOS"
             echo ""
-            echo "\`ApexDrama-${ver}_ios_unsigned.ipa\` 是未签名包，只能用 AltStore /"
-            echo "SideStore / Sideloadly 自签安装。**该版本未经测试**：iOS 上的渲染"
-            echo "（\`vo=libmpv\` 纹理管线 + VideoToolbox）与加密流解密链路尚未在真机"
-            echo "验证过，可能无法播放。Android 与 Windows 用户请忽略这个文件。"
+            echo "\`ApexDrama-${ver}_ios_unsigned.ipa\` 是未签名包，需使用 AltStore /"
+            echo "SideStore / Sideloadly 自签安装。"
           } >> NOTES.md
           echo "--- NOTES.md（含 iOS 说明）---"
           cat NOTES.md

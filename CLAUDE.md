@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-ApexDrama 是一个 Flutter 第三方短剧客户端（Android / Windows / macOS 为主，iOS 工程存在但从未构建验证）。
+ApexDrama 是一个 Flutter 第三方短剧客户端，支持 Android / iOS / Windows / macOS。
+iOS 已由维护者在 Mac 上的模拟器验证播放与基本使用正常；发版保留自签安装说明，不再固定标注未测试。
 数据来自非官方 SDK `openhongguo`（git 依赖指向自维护 fork，`ref` 锁 commit），匿名设备、免登录。
 仓库的协作与发版硬约定在 `AGENTS.md`，发版前必读；本文件只补充开发期需要的命令与架构。
 

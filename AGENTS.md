@@ -77,15 +77,17 @@ buildNumber = major*100 + minor*10 + patch      # 1.1.2 -> 112
 | Android armv7 | `ApexDrama-v<ver>-armeabi-v7a.apk` |
 | Windows 安装器 | `ApexDrama-<ver>-windows-x64-setup.exe` |
 | Windows 便携版 | `ApexDrama-<ver>-windows-x64.zip` |
-| iOS（未签名，未测试） | `ApexDrama-<ver>_ios_unsigned.ipa` |
+| iOS（未签名） | `ApexDrama-<ver>_ios_unsigned.ipa` |
+| macOS 通用包 | `ApexDrama-<ver>-macos-universal.zip` |
 
 APK 带 `v` 前缀，Windows 包不带。命名必须包含 `arm64-v8a` / `windows-x64`，
 否则 `update_service.dart` 的资产筛选挑不到（会回退到 Release 页面）。
 
-iOS 包以下划线连接版本号，且没有 `v` 前缀：`update_service.dart` 只认
-`.apk` 与含 `windows-x64` 的 zip/msix/exe，`.ipa` 不会被误选。该包**未签名**
-（只能 AltStore / SideStore / Sideloadly 自签安装）且**未经真机验证**，
-发版说明由 `release.yml` 固定追加「iOS（未测试）」一节，不要删掉。
+iOS 包以下划线连接版本号，且没有 `v` 前缀；该包**未签名**，需使用
+AltStore / SideStore / Sideloadly 自签安装。2026-12-01 已由维护者在 Mac 上的
+iOS 模拟器验证播放与基本使用正常。后续发版只追加自签安装指引，不再固定添加
+「iOS 未测试 / 未验证 / 可能无法播放」提示；模拟器验证不表述为真机验证。
+macOS 使用 Universal 通用包，支持 Intel x86_64 与 Apple Silicon arm64，最低 macOS 13.0。
 
 ## 发版流程
 
