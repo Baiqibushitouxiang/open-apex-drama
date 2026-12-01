@@ -153,6 +153,58 @@ jobs:
             dist/*-windows-x64-setup.exe
           if-no-files-found: error
 
+  # 未签名 macOS 桌面包：Go SDK 编成 universal 静态库链进 Runner，
+  # ad-hoc 签名后打成 zip。没有 Developer ID 证书、不做公证，用户首次
+  # 打开需要清隔离标记（zip 内有使用说明，docs/build.md 有详细步骤）。
+  macos:
+    name: Build macOS package
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version from tag
+        id: v
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag 必须是 vx.y.z 形式，当前为 ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$tag"
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+          echo "code=$((major * 100 + minor * 10 + patch))" >> "$GITHUB_OUTPUT"
+
+      - name: Sync pubspec version with tag
+        run: |
+          sed -i '' -E "s/^version: .*/version: ${{ steps.v.outputs.name }}+${{ steps.v.outputs.code }}/" pubspec.yaml
+          grep -n '^version:' pubspec.yaml
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # 先单独编出 universal 静态库，出问题时这一步的日志比整包构建清楚。
+      - name: Build Go SDK static library
+        run: ./tool/build_macos_sdk.sh
+
+      - name: Build and package
+        run: SKIP_SDK=1 ./tool/package_macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*-macos-universal.zip
+          if-no-files-found: error
+
   # 未签名 iOS 包：只做构建与附带发布，签名由使用者用 AltStore / SideStore /
   # Sideloadly 完成。发布说明保留自签安装指引。
   ios:
@@ -210,7 +262,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [android, windows, ios]
+    needs: [android, windows, macos, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -255,6 +307,29 @@ jobs:
           echo "--- NOTES.md（含 iOS 说明）---"
           cat NOTES.md
 
+      # macOS 包没有 Developer ID 签名与公证，用户首次打开一定会被拦。
+      # 说明固定追加，不依赖 updates.json 是否写了这一段。
+      - name: Append the macOS Gatekeeper note
+        run: |
+          ver="${{ steps.v.outputs.name }}"
+          {
+            echo ""
+            echo "## macOS"
+            echo ""
+            echo "\`ApexDrama-${ver}-macos-universal.zip\` 为 Apple Silicon + Intel 通用包，"
+            echo "要求 macOS 13 或更高。本项目没有付费开发者证书，未做 Apple 公证，"
+            echo "**首次打开会被 Gatekeeper 拦下**（提示「无法验证开发者」或「已损坏」）。"
+            echo "把 ApexDrama.app 拖进「应用程序」后，在终端执行一次："
+            echo ""
+            echo '```bash'
+            echo "xattr -dr com.apple.quarantine /Applications/ApexDrama.app"
+            echo '```'
+            echo ""
+            echo "之后即可正常双击打开。详见 zip 内的使用说明。"
+          } >> NOTES.md
+          echo "--- NOTES.md（含 macOS 说明）---"
+          cat NOTES.md
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -268,4 +343,5 @@ jobs:
             dist/ApexDrama-v$ver-armeabi-v7a.apk \
             dist/ApexDrama-$ver-windows-x64-setup.exe \
             dist/ApexDrama-$ver-windows-x64.zip \
+            dist/ApexDrama-$ver-macos-universal.zip \
             dist/ApexDrama-${ver}_ios_unsigned.ipa

@@ -395,7 +395,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 窗口级全屏，只认 [_isFullscreen]；其它平台的全屏靠强制横屏实现，
   /// 物理旋转后同样是全屏态，沿用 [_isWideLayout]。
   bool get _fullscreenIndicator =>
-      _isWindowsPlatform ? _isFullscreen : _isWideLayout;
+      _isWindowFullscreenPlatform ? _isFullscreen : _isWideLayout;
 
   /// 是否走移动端竖屏播放布局。
   ///
@@ -883,7 +883,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 桌面残留全屏窗口、移动端残留横屏）。
     if (_isFullscreen) {
       _isFullscreen = false;
-      if (_isWindowsPlatform) {
+      if (_isWindowFullscreenPlatform) {
         // 窗口全屏态退出时恢复窗口与标题栏；dispose 不能 await，fire-and-forget。
         unawaited(_restoreWindowsWindow());
       } else {
@@ -892,7 +892,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         ]);
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       }
-    } else if (_isWindowsPlatform) {
+    } else if (_isWindowFullscreenPlatform) {
       // 没进过全屏也兜一次：上一页/异常退出可能留下不可 resize 的状态。
       unawaited(_ensureWindowInteractive());
     }
@@ -1716,6 +1716,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 模拟 Windows；真实 Windows 桌面上二者一致。
   bool get _isWindowsPlatform => defaultTargetPlatform == TargetPlatform.windows;
 
+  /// 是否走窗口全屏（无标题栏）而不是「强制横屏 + 沉浸式系统栏」。
+  ///
+  /// Windows 与 macOS 都算：window_manager 两端都实现了 setFullScreen /
+  /// setTitleBarStyle / setResizable，而移动端的横屏 API 在桌面上没有意义。
+  /// 小窗（[_toggleMiniPlayer]）仍只有 Windows 有原生实现，见
+  /// `apexduanju/mini_player` 通道。
+  bool get _isWindowFullscreenPlatform =>
+      _isWindowsPlatform || defaultTargetPlatform == TargetPlatform.macOS;
+
   Future<void> _toggleMiniPlayer() async {
     if (_windowBusy) return;
     _windowBusy = true;
@@ -1775,7 +1784,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 只在 Windows 播放页使用；全屏失败、dispose 中途等路径都可能留下
   /// 无标题栏或不可 resize 的中间态。
   Future<void> _ensureWindowInteractive() async {
-    if (!_isWindowsPlatform) {
+    if (!_isWindowFullscreenPlatform) {
       return;
     }
     try {
@@ -1802,7 +1811,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_miniPlayer || _windowBusy) return;
     final bool fullscreen = !_isFullscreen;
     setState(() => _isFullscreen = fullscreen);
-    if (_isWindowsPlatform) {
+    if (_isWindowFullscreenPlatform) {
       _windowBusy = true;
       try {
         await _applyWindowsFullscreen(fullscreen);

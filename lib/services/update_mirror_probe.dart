@@ -150,6 +150,8 @@ class UpdateMirrorProbe {
   static String _assetUrl(String version) {
     final String file = Platform.isWindows
         ? 'ApexDrama-$version-windows-x64-setup.exe'
+        : Platform.isMacOS
+        ? 'ApexDrama-$version-macos-universal.zip'
         : 'ApexDrama-v$version-arm64-v8a.apk';
     return 'https://github.com/$projectRepoOwner/$projectRepoName/'
         'releases/download/v$version/$file';

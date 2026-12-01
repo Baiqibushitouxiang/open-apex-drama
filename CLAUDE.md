@@ -22,6 +22,8 @@ flutter test test/watch_store_test.dart           # 单个测试文件
 flutter test test/watch_store_test.dart --plain-name "子串"   # 单个用例
 flutter build apk --release --split-per-abi       # Android 分包
 flutter build windows --release                   # Windows 产物
+./tool/build_macos_sdk.sh                         # macOS：Go SDK → universal 静态库
+./tool/package_macos.sh                           # macOS 打包（产物在 dist/）
 powershell -ExecutionPolicy Bypass -File tool\package_windows.ps1   # zip + Inno Setup 安装器（dist/）
 powershell -ExecutionPolicy Bypass -File tool\bump_version.ps1      # 版本自增，勿手改 pubspec
 ```
@@ -91,6 +93,21 @@ providers/data_providers.dart ──watch(dataModeProvider)──▶  data/repos
   `WebDavSyncController` 由 `AppShell` 常驻 `watch`（启动即挂监听与每日检查），
   自动同步有 15s debounce、最小间隔、失败 15 分钟冷却——播放中每 5 秒写进度，
   去掉这些限流会打满 WebDAV 请求额度。
+
+### macOS 的平台差异
+
+SDK fork 的 Flutter 包没有 macos 平台，所以 **macOS 不走插件**：
+`macos/Runner/OpenhongguoPlugin.swift` 在 Runner 里实现同名 MethodChannel
+`dev.openhongguo/flutter`，转调 Go c-archive 静态库的 C ABI。细节与分发方式
+（ad-hoc 签名、清隔离标记）见 `docs/build.md` 的「macOS 分发」一节。
+
+- `windowManager.ensureInitialized()` 对 macOS 同样要调（播放页窗口全屏用）；
+  小窗通道 `apexduanju/mini_player` 仍只有 Windows 实现，`_isWindowsPlatform`
+  没变，新增的 `_isWindowFullscreenPlatform` 才是「窗口全屏」的判据。
+- 更新链路的平台分支统一走 `UpdateTarget`（android / windows / macos），
+  资产名 `ApexDrama-<版本>-macos-universal.zip`。macOS 只给网页下载，
+  `UpdatePrompt` 隐藏「直连下载」按钮。
+- `MACOSX_DEPLOYMENT_TARGET = 13.0` 由 Go 1.27 的运行时最低版本决定，不要调低。
 
 ### 播放器
 

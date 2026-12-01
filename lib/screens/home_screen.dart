@@ -29,6 +29,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   static const List<String> _tabs = <String>['推荐', '漫剧', '短剧', '电影'];
 
+  /// 桌面（Windows / macOS）走宽窗布局：隐藏首页轮播、海报限高 380。
+  /// 移动端保留轮播并按原始比例撑高。
+  static bool get _isDesktop => Platform.isWindows || Platform.isMacOS;
+
   int _tabIndex = 0;
 
   /// 当前频道的分页游标；空串表示第一页。
@@ -145,7 +149,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             // 首页轮播：移动端保留；桌面版暂时隐藏（宽窗下横幅比例失衡，
             // 且当前没有运营位内容）。_HeroCarousel 代码保留，恢复时去掉条件即可。
-            if (!Platform.isWindows)
+            if (!_isDesktop)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
                 sliver: SliverToBoxAdapter(
@@ -459,6 +463,7 @@ class _HeroCarousel extends StatelessWidget {
     if (banners.isEmpty) {
       return const SizedBox(height: 0);
     }
+    final bool desktop = _HomeScreenState._isDesktop;
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: LayoutBuilder(
@@ -468,9 +473,7 @@ class _HeroCarousel extends StatelessWidget {
           // 原比例，任何宽度都不会压到底部标题溢出。
           final double height = math.min(constraints.maxWidth / 1.30, 380);
           return SizedBox(
-            height: Platform.isWindows
-                ? height
-                : constraints.maxWidth / 1.30,
+            height: desktop ? height : constraints.maxWidth / 1.30,
             child: Stack(
           fit: StackFit.expand,
           children: <Widget>[

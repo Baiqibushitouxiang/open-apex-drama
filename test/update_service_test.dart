@@ -54,7 +54,10 @@ void main() {
         owner: 'Sxuan-Coder',
         repo: 'open-apex-drama',
         version: '1.5.1',
-        windows: Platform.isWindows,
+        target: UpdateTarget.current(
+          isWindows: Platform.isWindows,
+          isMacos: Platform.isMacOS,
+        ),
       ),
     );
   });
@@ -137,5 +140,39 @@ void main() {
       ),
       throwsA(isA<UpdateException>()),
     );
+  });
+
+  group('macOS 资产筛选', () {
+    const String releasePage =
+        'https://github.com/Sxuan-Coder/open-apex-drama/releases/latest';
+
+    Map<String, String> asset(String name) => <String, String>{
+      'name': name,
+      'browser_download_url': 'https://example.com/$name',
+    };
+
+    test('优先挑名称含 macos 的 zip', () {
+      final String url = UpdateService.pickMacosAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-1.6.1-windows-x64.zip'),
+        asset('ApexDrama-1.6.1-macos-universal.zip'),
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ]);
+      expect(url, 'https://example.com/ApexDrama-1.6.1-macos-universal.zip');
+    });
+
+    test('只有 Windows zip 时回退 release 页面，不能把 Windows 包给 macOS', () {
+      final String url = UpdateService.pickMacosAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-1.6.1-windows-x64.zip'),
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ]);
+      expect(url, releasePage);
+    });
+
+    test('没有 zip 时回退 release 页面', () {
+      final String url = UpdateService.pickMacosAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ]);
+      expect(url, releasePage);
+    });
   });
 }
