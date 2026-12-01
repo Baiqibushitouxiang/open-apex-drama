@@ -48,4 +48,23 @@ post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
   end
+
+  # CocoaPods < 1.12 生成的 xcconfig / 脚本里用的是 DT_TOOLCHAIN_DIR，
+  # 新版 Xcode（15+）拒绝求值，报 "DT_TOOLCHAIN_DIR cannot be used to
+  # evaluate ..."。新版 CocoaPods 已修正，但本机只能装到 1.11（系统 Ruby
+  # 太旧），所以在这里兜底。
+  #
+  # 必须放在 post_install：xcconfig 是 pod install 期间生成的，放在外部
+  # 脚本里会早于生成时机，干净检出时补丁跑空。Pods/ 不入库，补丁也只能
+  # 每次安装时重做。
+  Dir.glob(File.join(File.dirname(__FILE__), 'Pods', '**', '*')).each do |f|
+    next unless File.file?(f) && !File.symlink?(f)
+    begin
+      content = File.read(f)
+    rescue
+      next
+    end
+    next unless content.include?('DT_TOOLCHAIN_DIR')
+    File.write(f, content.gsub('DT_TOOLCHAIN_DIR', 'TOOLCHAIN_DIR'))
+  end
 end

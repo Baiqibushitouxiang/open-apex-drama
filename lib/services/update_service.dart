@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'update_manifest.dart';
@@ -351,15 +352,17 @@ class UpdateService {
     return _pickAndroidApkUrl(assets);
   }
 
-  /// macOS 资产筛选：优先名称含 `macos` 的 zip（发布命名约定
-  /// `ApexDrama-<版本>-macos-universal.zip`），其次任意 .zip，
-  /// 都没有则回退 release 页面。
+  /// macOS 资产筛选：只认名称含 `macos` 的 zip（发布命名约定
+  /// `ApexDrama-<版本>-macos-universal.zip`），找不到就回退 release 页面。
+  ///
+  /// 这里不能像 Windows 那样退而求其次接受「任意 zip」：仓库同时发布
+  /// `ApexDrama-<版本>-windows-x64.zip`，宽松匹配会把 Windows 包给 macOS
+  /// 用户，下载下来根本打不开。
   ///
   /// 不进应用内自动安装：替换正在运行的 .app 需要先杀掉自己再起辅助进程，
   /// 分发场景下不划算。拿到地址后由 [UpdatePrompt] 打开网页，用户自己拖进
   /// 「应用程序」。
   static String _pickMacosAssetUrl(List<dynamic> assets) {
-    String? any;
     for (final dynamic asset in assets) {
       final Map<String, dynamic> a = asset as Map<String, dynamic>;
       final String name = (a['name'] as String?) ?? '';
@@ -370,10 +373,17 @@ class UpdateService {
       if (name.toLowerCase().contains('macos')) {
         return url;
       }
-      any ??= url;
     }
-    return any ?? _releasePageUrl();
+    return _releasePageUrl();
   }
+
+  /// 仅测试用：暴露 [macOS 资产筛选][_pickMacosAssetUrl]。
+  ///
+  /// `_pickApkUrl` 按 `Platform.isMacOS` 分支，测试进程跑在宿主机上，
+  /// 没法在 Linux CI 里覆盖到 macOS 这一支，所以单独开口。
+  @visibleForTesting
+  static String pickMacosAssetUrlForTest(List<dynamic> assets) =>
+      _pickMacosAssetUrl(assets);
 
   /// Windows 资产筛选：优先名称含 `windows-x64` 的 zip/msix/exe（发布
   /// 命名约定如 `ApexDrama-1.1.0-windows-x64.zip`），其次任意匹配

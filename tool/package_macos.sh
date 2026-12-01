@@ -38,17 +38,10 @@ if [ -z "$VERSION" ]; then
 fi
 echo "==> 版本 $VERSION"
 
-# CocoaPods < 1.12 生成的 xcconfig / 脚本里用的是 DT_TOOLCHAIN_DIR，新版
-# Xcode（15+）拒绝求值，报 "DT_TOOLCHAIN_DIR cannot be used to evaluate ..."。
-# 新版 CocoaPods 已修正，但不是所有机器都装得上；这里在 pod install 之后、
-# xcodebuild 之前就地替换。Pods/ 不入库，所以补丁必须留在脚本里。
-MACOS_DIR="$REPO_ROOT/macos"
-if [ -d "$MACOS_DIR/Pods" ] && grep -rqs "DT_TOOLCHAIN_DIR" "$MACOS_DIR/Pods"; then
-  echo "==> 修正 DT_TOOLCHAIN_DIR（CocoaPods 与新版 Xcode 的已知不兼容）"
-  grep -rl "DT_TOOLCHAIN_DIR" "$MACOS_DIR/Pods" | while IFS= read -r f; do
-    sed -i '' 's/DT_TOOLCHAIN_DIR/TOOLCHAIN_DIR/g' "$f"
-  done
-fi
+# DT_TOOLCHAIN_DIR → TOOLCHAIN_DIR 的兼容性替换在 macos/Podfile 的
+# post_install 里做。xcconfig 是 pod install 期间生成的，而 pod install
+# 由下面的 flutter build 触发；放在这里会早于生成时机，干净检出时补丁
+# 跑空、构建直接失败。
 
 echo "==> flutter build macos --release"
 flutter build macos --release
