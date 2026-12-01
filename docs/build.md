@@ -8,6 +8,7 @@
 | Android | Android SDK + 构建工具链（`flutter doctor` 全绿即可），运行需 Android 7.0+ |
 | Windows | Visual Studio 2022「使用 C++ 的桌面开发」工作负载，运行需 Win10/11 x64 |
 | Windows 打包 | 可选 Inno Setup 6（脚本在标准安装路径和 `../.tooling/InnoSetup6/` 下自动查找 ISCC，找不到时只出 zip 不出 setup.exe） |
+| macOS | 完整 Xcode（只有命令行工具不够，`flutter build macos` 会直接报 `Xcode not installed`）+ Go 1.22 以上，运行需 macOS 13.0+ |
 
 构建配置已接入国内镜像（Gradle 腾讯源 + 阿里云 maven），见 `android/build.gradle.kts` 与 `android/settings.gradle.kts`。
 
@@ -22,6 +23,8 @@ flutter build apk --release --split-per-abi  # Android：按 ABI 分包
 flutter build windows --release       # Windows 产物（整目录）
 powershell -ExecutionPolicy Bypass -File tool\package_windows.ps1
                                       # Windows 打包：便携版 zip + Inno Setup 安装器（产物在 dist/）
+./tool/build_macos_sdk.sh             # macOS：Go SDK → universal 静态库（macos/Frameworks/）
+./tool/package_macos.sh               # macOS 打包：编 SDK + 构建 + ad-hoc 签名 + zip（产物在 dist/）
 ```
 
 ## 版本号
@@ -76,8 +79,58 @@ powershell -ExecutionPolicy Bypass -File tool\bump_version.ps1 -Version 1.2.0
 | Android armv7 | `ApexDrama-v<版本>-armeabi-v7a.apk` |
 | Windows 安装器 | `ApexDrama-<版本>-windows-x64-setup.exe` |
 | Windows 便携版 | `ApexDrama-<版本>-windows-x64.zip` |
+| macOS 通用包 | `ApexDrama-<版本>-macos-universal.zip` |
 
-APK 带 `v` 前缀，Windows 包不带。
+APK 带 `v` 前缀，Windows 与 macOS 包不带。
+
+## macOS 分发
+
+走免费分发：`tool/package_macos.sh` 只做 **ad-hoc 签名**（`codesign -s -`），
+没有 Developer ID 证书，也不做 Apple 公证。代价和对应做法：
+
+- 用户首次打开一定被 Gatekeeper 拦下（「无法验证开发者」或「已损坏」）。
+  发布说明与 zip 内的使用说明都写了这条命令，清掉隔离标记即可：
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/ApexDrama.app
+  ```
+
+- macOS 15 起 Finder 右键「打开」不再能绕过，上面这条命令或
+  「系统设置 → 隐私与安全性 → 仍要打开」是仅有的两条路。
+
+- 应用内更新在 macOS 上只给「网页下载」：包是 zip，替换正在运行的 `.app`
+  需要先杀掉自己再起辅助进程，不划算。`UpdatePrompt` 按 `Platform.isMacOS`
+  隐藏「直连下载」按钮，`update_service` 按资产名里的 `macos` 挑选 zip。
+
+## macOS 的 SDK 接入方式
+
+SDK fork 的 Flutter 包的 `flutter.plugin.platforms` 只有 android / ios /
+windows，没有 macos，所以 **macOS 不走插件**，改由 Runner 自己实现同名
+MethodChannel：
+
+```
+Dart (package:openhongguo)
+  └─ MethodChannel 'dev.openhongguo/flutter'
+       └─ macos/Runner/OpenhongguoPlugin.swift   ← Runner 内实现
+            └─ libopenhongguo.a（Go c-archive，universal）
+```
+
+- `tool/build_macos_sdk.sh` 用 SDK 的 `bindings/windowspoc/main.go`（纯 Go +
+  标准库 cgo，导出 5 个 `OHG*` 函数）编 `darwin/amd64` 与 `darwin/arm64`，
+  `lipo` 合成 `macos/Frameworks/libopenhongguo.a`。与 Windows 的
+  `openhongguo.dll` 是同一份源码，不改 SDK。
+- Swift 侧用 `macos/Runner/OpenhongguoBridge.h` 作桥接头，
+  `OHGCall` 丢到并发队列（同步调用最长可阻塞 5 分钟），结果回主线程。
+- **Go 1.27 的最小 macOS 版本是 13.0**（`cmd/link` 里写死），所以
+  `MACOSX_DEPLOYMENT_TARGET` 提到 13.0；`media_kit_libs_macos_video`
+  要求 12.0，两者取高。
+- 沙盒关闭（`Release.entitlements` 里 `app-sandbox = false`）：沙盒下写
+  `~/Downloads`、用 `Process` 拉起系统程序都会被拦，而本项目不上架
+  Mac App Store。同时补了 `com.apple.security.network.client`——Flutter
+  macOS 模板的 Release 配置默认没有这条，漏了会让 release 包的每个请求
+  都失败。
+
+静态库约 18 MB，`.gitignore` 已排除 `macos/Frameworks/`，构建时现编。
 
 ## SDK 说明
 

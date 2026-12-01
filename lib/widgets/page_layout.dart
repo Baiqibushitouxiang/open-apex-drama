@@ -7,11 +7,11 @@ import '../theme/app_colors.dart';
 
 /// Horizontal page padding that keeps content centered and capped at 720dp on
 /// tablets while staying at 16dp on phones.
-/// Windows 桌面放宽到 1200dp：宽窗下内容铺满（对标桌面短剧客户端），
-/// 移动端（含平板）维持原 720dp 封顶不变。
+/// 桌面（Windows / macOS）放宽到 1200dp：宽窗下内容铺满（对标桌面短剧
+/// 客户端），移动端（含平板）维持原 720dp 封顶不变。
 double horizontalPagePadding(BuildContext context) {
   final double width = MediaQuery.sizeOf(context).width;
-  final double maxContentWidth = Platform.isWindows
+  final double maxContentWidth = Platform.isWindows || Platform.isMacOS
       ? 1200
       : AppTokens.maxContentWidth;
   if (width > maxContentWidth + AppTokens.pagePadding * 2) {

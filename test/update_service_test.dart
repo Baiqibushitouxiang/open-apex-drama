@@ -54,7 +54,10 @@ void main() {
         owner: 'Sxuan-Coder',
         repo: 'open-apex-drama',
         version: '1.5.1',
-        windows: Platform.isWindows,
+        target: UpdateTarget.current(
+          isWindows: Platform.isWindows,
+          isMacos: Platform.isMacOS,
+        ),
       ),
     );
   });

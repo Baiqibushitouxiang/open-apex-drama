@@ -29,7 +29,7 @@ Future<void> main() async {
   // window_manager（播放页窗口全屏用）要求在 runApp 前初始化。
   // 该插件只有桌面实现：Android 上调用其 channel 会抛 MissingPluginException
   // 且发生在 runApp 之前 → 黑屏（v1.1.0 线上事故），必须按平台 gating。
-  if (Platform.isWindows) {
+  if (Platform.isWindows || Platform.isMacOS) {
     await windowManager.ensureInitialized();
   }
   try {

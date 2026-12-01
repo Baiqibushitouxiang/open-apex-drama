@@ -60,3 +60,12 @@ app.*.map.json
 
 # 本地产品原型（不随仓库分发）
 /docs/prototypes/
+
+# 本地依赖覆盖（不入库）
+/pubspec_overrides.yaml
+
+# macOS：Go SDK 静态库由 tool/build_macos_sdk.sh 现编，不入库
+/macos/Frameworks/
+
+# macOS 打包产物
+/macos/Flutter/ephemeral/

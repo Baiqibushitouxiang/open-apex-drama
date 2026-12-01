@@ -161,7 +161,10 @@ class UpdateService {
     if (entry == null) {
       return (true, null);
     }
-    final bool windows = Platform.isWindows;
+    final UpdateTarget target = UpdateTarget.current(
+      isWindows: Platform.isWindows,
+      isMacos: Platform.isMacOS,
+    );
     final bool newer = UpdateManifest.isNewerVersion(
       entry.version,
       currentVersion,
@@ -170,12 +173,12 @@ class UpdateService {
       version: entry.version,
       notes: entry.notes,
       downloadUrl:
-          entry.downloadFor(windows: windows) ??
+          entry.downloadFor(target: target) ??
           UpdateManifest.assetUrl(
             owner: _owner,
             repo: _repo,
             version: entry.version,
-            windows: windows,
+            target: target,
           ),
       publishedAt: entry.publishedAt,
     );
@@ -332,15 +335,44 @@ class UpdateService {
 
   /// 从 release assets 里挑当前平台的下载资产（按 dart:io 平台分支）：
   /// - Windows：`.zip` / `.msix` / `.exe`，名称含 `windows-x64` 优先；
+  /// - macOS：`.zip`，名称含 `macos` 优先；
   /// - Android / 其他：`.apk`，arm64-v8a 优先（原有逻辑不变）；
   /// 都没有则回退 release 页面（浏览器里手动选择）。
   static String _pickApkUrl(List<dynamic>? assets) {
     if (assets == null || assets.isEmpty) {
       return _releasePageUrl();
     }
-    return Platform.isWindows
-        ? _pickWindowsAssetUrl(assets)
-        : _pickAndroidApkUrl(assets);
+    if (Platform.isWindows) {
+      return _pickWindowsAssetUrl(assets);
+    }
+    if (Platform.isMacOS) {
+      return _pickMacosAssetUrl(assets);
+    }
+    return _pickAndroidApkUrl(assets);
+  }
+
+  /// macOS 资产筛选：优先名称含 `macos` 的 zip（发布命名约定
+  /// `ApexDrama-<版本>-macos-universal.zip`），其次任意 .zip，
+  /// 都没有则回退 release 页面。
+  ///
+  /// 不进应用内自动安装：替换正在运行的 .app 需要先杀掉自己再起辅助进程，
+  /// 分发场景下不划算。拿到地址后由 [UpdatePrompt] 打开网页，用户自己拖进
+  /// 「应用程序」。
+  static String _pickMacosAssetUrl(List<dynamic> assets) {
+    String? any;
+    for (final dynamic asset in assets) {
+      final Map<String, dynamic> a = asset as Map<String, dynamic>;
+      final String name = (a['name'] as String?) ?? '';
+      final String url = (a['browser_download_url'] as String?) ?? '';
+      if (url.isEmpty || !name.endsWith('.zip')) {
+        continue;
+      }
+      if (name.toLowerCase().contains('macos')) {
+        return url;
+      }
+      any ??= url;
+    }
+    return any ?? _releasePageUrl();
   }
 
   /// Windows 资产筛选：优先名称含 `windows-x64` 的 zip/msix/exe（发布
