@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/local/watch_store.dart';
 import '../data/repository/mock_repositories.dart';
 import '../data/repository/repositories.dart';
 import '../data/repository/sdk_repositories.dart';
@@ -11,6 +12,7 @@ import '../models/catalog.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
+import 'watch_providers.dart';
 
 /// 数据源模式：SDK 直连 / mock 演示。
 enum DataMode { sdk, mock }
@@ -31,11 +33,23 @@ final Provider<CatalogRepository> catalogRepositoryProvider =
     Provider<CatalogRepository>((Ref ref) {
   switch (ref.watch(dataModeProvider)) {
     case DataMode.sdk:
-      return SdkCatalogRepository();
+      return SdkCatalogRepository(
+        watchedSeriesIds: () => _watchedSeriesIds(ref),
+      );
     case DataMode.mock:
       return MockCatalogRepository();
   }
 });
+
+/// 观看历史里的剧 id：详情页推荐据此把看过的排到后面。
+/// 数据层不直接依赖 Riverpod，这里把读取方式注入给仓库。
+Set<String> _watchedSeriesIds(Ref ref) {
+  final WatchStore? store = ref.read(watchStoreProvider).value;
+  if (store == null) {
+    return const <String>{};
+  }
+  return <String>{for (final WatchSnapshot item in store.history()) item.seriesId};
+}
 
 final Provider<PlaybackRepository> playbackRepositoryProvider =
     Provider<PlaybackRepository>((Ref ref) {

@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'app_state/appearance.dart';
 import 'app_state/danmaku_prefs.dart';
+import 'app_state/feed_prefs.dart';
 import 'app_state/playback_prefs.dart';
 import 'app_state/profile.dart';
 import 'dev/perf_probe.dart';
@@ -49,6 +50,7 @@ Future<void> main() async {
   await loadProfile();
   await loadPlaybackPrefs();
   await loadDanmakuPrefs();
+  await loadFeedPrefs();
   runApp(
     ProviderScope(
       overrides: [

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/local/watch_store.dart';
 import '../data/mock_data.dart';
+import '../data/recommend_rotation.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
@@ -278,10 +279,13 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
   }
 
   /// 聚合数据未就绪（加载中/失败）时的推荐位过渡列表。
-  List<Drama> get _related => mockDramas
-      .where((Drama item) => item.id != widget.drama.id)
-      .take(6)
-      .toList(growable: false);
+  /// 同样按当前剧轮转，否则每部剧的加载态都露出同一组 mock 卡片。
+  List<Drama> get _related {
+    final List<Drama> pool = mockDramas
+        .where((Drama item) => item.id != widget.drama.id)
+        .toList(growable: false);
+    return rotateFrom(pool, widget.drama.id).take(6).toList(growable: false);
+  }
 }
 
 class _SeasonRow extends StatefulWidget {

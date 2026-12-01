@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../app_state/feed_prefs.dart';
 import '../data/mock_data.dart';
+import '../data/recommend_rotation.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../player/player_environment.dart';
@@ -88,6 +90,9 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   bool _scheduledCurrent = false;
   bool _autoplayAllowed = false;
 
+  /// 首屏只有一页时静默补一页；置位后不再自动追加，交给滑到底触发。
+  bool _prefetchedExtraPage = false;
+
   /// 解析失败的剧不再每帧重试，避免降级数据刷爆接口；用户点画面可手动重试。
   final Set<String> _failed = <String>{};
 
@@ -125,6 +130,24 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       return null;
     }
     return _feed[_index.clamp(0, _feed.length - 1)];
+  }
+
+  /// 把上次看过的那部之后的剧排到最前，进来就是「接着往下刷」；
+  /// 记忆点不在本页（内容换过了）时按当天日期轮转，至少不会每次都从头开始。
+  /// 只改顺序不改内容，分页游标仍指向真正的下一页。
+  List<Drama> _rotateFeed(List<Drama> items) {
+    final int at = items.indexWhere((Drama d) => d.id == feedLastSeriesId);
+    final DateTime now = DateTime.now();
+    final List<Drama> ordered = resumeFrom(
+      items,
+      lastIndex: at,
+      fallbackSeed: 'feed-${now.year}-${now.month}-${now.day}',
+    );
+    debugPrint(
+      '[watchFeed] n=${ordered.length} resumeAt=$at '
+      '${ordered.take(3).map((Drama d) => d.title).join(' / ')}',
+    );
+    return ordered;
   }
 
   void _scheduleEnsureCurrent() {
@@ -216,6 +239,12 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       setState(() {});
     }
     unawaited(_preloadNext());
+    // 首屏往往只有一页（推荐频道第一页约八部），滑两下就到底会被当成没内容，
+    // 这里在首条就绪后静默补一页；只补一次，之后交给滑到底触发。
+    if (!_prefetchedExtraPage && _hasMore) {
+      _prefetchedExtraPage = true;
+      unawaited(_loadMore());
+    }
   }
 
   Future<void> _preloadNext() async {
@@ -388,6 +417,10 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
 
   void _onPageChanged(int index) {
     setState(() => _index = index);
+    if (index >= 0 && index < _feed.length) {
+      // 记住停在哪一部，下次进这条流从它的下一部接着往下刷。
+      unawaited(saveFeedLastSeriesId(_feed[index].id));
+    }
     if (!widget.active) {
       return;
     }
@@ -494,6 +527,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
     _cursor = '';
     _hasMore = false;
     _loadingMore = false;
+    _prefetchedExtraPage = false;
     unawaited(oldCurrent?.dispose());
     unawaited(oldNext?.dispose());
     _index = 0;
@@ -526,6 +560,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         _cursor = '';
         _hasMore = false;
         _loadingMore = false;
+        _prefetchedExtraPage = false;
         unawaited(oldCurrent?.dispose());
         unawaited(oldNext?.dispose());
       }
@@ -537,7 +572,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
     final HomeFeed? first = feedAsync.value;
     if (!_initialized && first != null) {
       _initialized = true;
-      _feed = first.items.isEmpty ? mockDramas : first.items;
+      _feed = first.items.isEmpty ? mockDramas : _rotateFeed(first.items);
       _cursor = first.items.isEmpty ? '' : first.cursor;
       _hasMore = first.items.isEmpty ? false : first.hasMore;
     }
