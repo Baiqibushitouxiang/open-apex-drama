@@ -128,6 +128,10 @@ class WebDavException implements Exception {
   String toString() => 'WebDavException($statusCode): $message';
 }
 
+/// 一次 GET 读到的云端文件。[content] 为 null 表示文件不存在；
+/// [etag] 只在服务端给出强 ETag 时非空（弱 ETag 不能用于 If-Match）。
+typedef WebDavFile = ({String? content, String? etag});
+
 /// 最小 WebDAV 客户端：只做本功能需要的 GET / PUT / MKCOL / PROPFIND，
 /// 不引入额外依赖。使用基础认证（坚果云要求「应用密码」）。
 class WebDavClient {
@@ -152,36 +156,61 @@ class WebDavClient {
   ///
   /// 坚果云在「远程目录还不存在」时对 GET 返回 409（而不是 404），因此
   /// 409 同样视为「云端还没有同步文件」，由后续上传流程先 MKCOL 建目录。
-  Future<String?> download() async {
+  Future<String?> download() async => (await downloadFile()).content;
+
+  /// 下载同步文件，同时带回 ETag，供后续上传做并发保护。
+  Future<WebDavFile> downloadFile() async {
     final http.Response response = await _send('GET', config.fileUri);
     if (response.statusCode == 404 || response.statusCode == 409) {
-      return null;
+      return (content: null, etag: null);
     }
     _ensureOk(response, action: '读取云端同步文件');
-    return utf8.decode(response.bodyBytes);
+    final String? etag = response.headers[HttpHeaders.etagHeader]?.trim();
+    return (
+      content: utf8.decode(response.bodyBytes),
+      // 弱 ETag（W/"…"）不能用于 If-Match，宁可不带条件也不要误判冲突。
+      etag:
+          etag != null &&
+              etag.length >= 2 &&
+              etag.startsWith('"') &&
+              etag.endsWith('"')
+          ? etag
+          : null,
+    );
   }
 
   /// 上传同步文件（覆盖写入）。
   ///
+  /// [basedOn] 是本次合并所依据的那一版云端文件：文件当时不存在则用
+  /// `If-None-Match: *` 保证「只有仍是新建才写」，存在则用强 ETag 比对
+  /// （`If-Match`）。服务端因此返回 412 时，调用方应重新 GET 再合并。
+  /// 不提供 [basedOn] 或服务端不给 ETag 时退回普通 PUT。
+  ///
   /// 不预先 MKCOL：坚果云对「已存在目录」的 MKCOL 会返回 400，预建目录会
   /// 把本来能成功的上传变成失败。先直接 PUT，只有服务端抱怨目录不存在
   /// （404/409）时才建目录并重试一次。
-  Future<void> upload(String content) async {
+  Future<void> upload(String content, {WebDavFile? basedOn}) async {
     final List<int> body = utf8.encode(content);
-    http.Response response = await _put(body);
+    final Map<String, String> conditions = <String, String>{
+      if (basedOn != null && basedOn.content == null)
+        HttpHeaders.ifNoneMatchHeader: '*',
+      if (basedOn?.etag case final String etag) HttpHeaders.ifMatchHeader: etag,
+    };
+    http.Response response = await _put(body, conditions);
     if (response.statusCode == 404 || response.statusCode == 409) {
       await ensureDirectory();
-      response = await _put(body);
+      response = await _put(body, conditions);
     }
     _ensureOk(response, action: '上传同步文件');
   }
 
-  Future<http.Response> _put(List<int> body) {
+  Future<http.Response> _put(List<int> body, Map<String, String> conditions) {
     return _send(
       'PUT',
       config.fileUri,
       body: body,
       contentType: 'application/json; charset=utf-8',
+      headers: conditions,
     );
   }
 
@@ -225,9 +254,7 @@ class WebDavClient {
     Map<String, String>? headers,
   }) async {
     if (config.hasUnsupportedCredential) {
-      throw const WebDavException(
-        '账号或密码含有无法识别的字符，请改用英文 / 半角输入（全角 ＠ 已自动转换）',
-      );
+      throw const WebDavException('账号或密码含有无法识别的字符，请改用英文 / 半角输入（全角 ＠ 已自动转换）');
     }
     final http.Request request = http.Request(method, uri);
     request.headers['Authorization'] = _authorizationHeader;

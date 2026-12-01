@@ -317,8 +317,10 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         (EpisodeInfo item) => item.playable,
         orElse: () => episodes.first,
       );
-      final PlaybackBundle bundle = await repo.resolve(first.id);
-      final StreamInfo? stream = bundle.preferred ??
+      // 随心看是前台播放：走带恢复的解析，坏流还有机会换到可解码的编码。
+      final PlaybackBundle bundle = await repo.resolveForPlayback(first.id);
+      final StreamInfo? stream = bundle.decodablePreferred ??
+          bundle.preferred ??
           (bundle.streams.isEmpty ? null : bundle.streams.first);
       if (stream == null || stream.url.isEmpty) {
         return null;

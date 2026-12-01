@@ -92,22 +92,45 @@ class PlaybackBundle {
 
   bool get hasKey => contentKeyHex.isNotEmpty;
 
-  /// 与 [preferred] 相同的选流规则，但排除无法解码的流；
-  /// 不存在可解码流时返回 null（调用方需给出明确报错而不是黑屏）。
-  StreamInfo? get decodablePreferred {
-    final List<StreamInfo> pool = streams
-        .where((StreamInfo s) => !s.undecodable && !s.protected && s.url.isNotEmpty)
-        .toList();
-    if (pool.isEmpty) {
-      return null;
+  /// 这条流此刻能否直接开：有地址、可解码，加密流还需要已拿到密钥。
+  bool canPlay(StreamInfo stream) =>
+      stream.url.isNotEmpty &&
+      !stream.undecodable &&
+      (!stream.protected || hasKey);
+
+  /// 是否存在任何可播流；为 false 时调用方应明示原因而不是黑屏。
+  bool get hasPlayableStream => streams.any(canPlay);
+
+  /// 选流：优先未加密，再按分辨率取最高；给定 [definition] 时只在该档位里选。
+  StreamInfo? playableStream({String? definition}) {
+    StreamInfo? best;
+    for (final StreamInfo stream in streams) {
+      if (!canPlay(stream) ||
+          (definition != null && stream.definition != definition)) {
+        continue;
+      }
+      if (best == null ||
+          (best.protected && !stream.protected) ||
+          (best.protected == stream.protected &&
+              stream.height > best.height)) {
+        best = stream;
+      }
     }
-    pool.sort((StreamInfo a, StreamInfo b) => b.height.compareTo(a.height));
-    return pool.first;
+    return best;
   }
 
+  /// 与 [preferred] 相同的选流规则，但排除无法解码的流；
+  /// 不存在可解码流时返回 null（调用方需给出明确报错而不是黑屏）。
+  StreamInfo? get decodablePreferred => playableStream();
+
   /// 是否所有流都无法解码（此时应提示用户而不是静默黑屏）。
-  bool get allUndecodable =>
-      streams.isNotEmpty && streams.every((StreamInfo s) => s.undecodable);
+  /// 没有地址的档位不算在内：它们本来就不是候选。
+  bool get allUndecodable {
+    final Iterable<StreamInfo> available =
+        streams.where((StreamInfo s) => s.url.isNotEmpty);
+    return available.isNotEmpty &&
+        available.every((StreamInfo s) => s.undecodable);
+  }
 
   /// 默认选流：先未加密，再取分辨率最高。
   StreamInfo? get preferred {

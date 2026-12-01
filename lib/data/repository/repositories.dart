@@ -68,6 +68,13 @@ abstract class PlaybackRepository {
   /// 匿名设备基本只能解析一次，结果按 episodeId 缓存复用。
   Future<PlaybackBundle> resolve(String episodeId);
 
+  /// 前台点播用的解析：在 [resolve] 之上多一层取址恢复。
+  ///
+  /// 解析结果全部无法解码时（典型是全档位 bytevc2，issue #8），先重解析一次；
+  /// 仍是坏流再考虑换一台匿名设备。后台预加载仍用 [resolve]，不占恢复额度。
+  Future<PlaybackBundle> resolveForPlayback(String episodeId) =>
+      resolve(episodeId);
+
   /// 作废某一集的解析缓存（地址开流失败时调用），下次 [resolve] 重新取址。
   /// 不影响其他分集的缓存。全档位 bytevc2 等无法解码时，重解析也有机会
   /// 换到可解码流（服务端按解析时机切换编码，issue #8）。

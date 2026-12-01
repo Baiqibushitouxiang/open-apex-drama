@@ -557,14 +557,21 @@ class SdkPlaybackRepository implements PlaybackRepository {
     OpenhongguoService? service,
     DateTime Function()? now,
     List<Duration>? resolveBackoff,
+    DeviceRotation? rotation,
   })  : _service = service ?? OpenhongguoService.instance,
         _now = now ?? DateTime.now,
-        _backoff = resolveBackoff ?? _resolveBackoff;
+        _backoff = resolveBackoff ?? _resolveBackoff,
+        // 注入自定义 service 的测试请一并注入 rotation：默认那个绑在真实单例上。
+        _rotation = rotation ?? OpenhongguoService.rotation();
 
   final OpenhongguoService _service;
   final DateTime Function() _now;
   final List<Duration> _backoff;
+  final DeviceRotation _rotation;
   final Map<String, PlaybackBundle> _cache = <String, PlaybackBundle>{};
+
+  /// 缓存条目上限：长时间追剧不会无限增长，超了淘汰最早写入的那条。
+  static const int _cacheLimit = 128;
 
   /// 按集的作废计数：[invalidate] 某一集时该集自增，用来识别「作废之前就开始」
   /// 的解析结果。只记被作废过的集，所以不会随解析次数增长。
@@ -572,6 +579,10 @@ class SdkPlaybackRepository implements PlaybackRepository {
 
   /// 进行中的解析：并发请求同一集只发一次。
   final Map<String, Future<PlaybackBundle>> _inFlight =
+      <String, Future<PlaybackBundle>>{};
+
+  /// 进行中的前台恢复：与 [_inFlight] 分开，避免和后台预加载抢同一份结果。
+  final Map<String, Future<PlaybackBundle>> _foreground =
       <String, Future<PlaybackBundle>>{};
 
   /// 到期前多久就视为过期：开流本身要花时间，卡着到期点取出的地址拉不动。
@@ -704,6 +715,7 @@ class SdkPlaybackRepository implements PlaybackRepository {
     _cache.remove(episodeId);
     // 该集若还在解析中，让后续请求另起一次；旧请求完成时因计数已变不会回写缓存。
     _inFlight.remove(episodeId);
+    _foreground.remove(episodeId);
   }
 
   @override
@@ -724,6 +736,51 @@ class SdkPlaybackRepository implements PlaybackRepository {
     );
   }
 
+  /// 前台点播：解析结果全是坏流时多试两步，仍不行才把坏结果交出去。
+  @override
+  Future<PlaybackBundle> resolveForPlayback(String episodeId) {
+    return _dedupe(_foreground, episodeId, () async {
+      final PlaybackBundle initial = await resolve(episodeId);
+      if (!initial.allUndecodable) {
+        return initial;
+      }
+
+      // 坏流不入缓存（见 [_resolveWithRetry]），这次是重新向服务端取址。
+      // 服务端按解析时机分配编码，换一次往往就能拿到可解码的那一档。
+      final PlaybackBundle refreshed = await resolve(episodeId);
+      if (!refreshed.allUndecodable) {
+        return refreshed;
+      }
+
+      // 同一台设备持续给同一档坏编码：换一台新匿名设备再取址。
+      final PlaybackBundle? recovered = await _rotation.rotate<PlaybackBundle>(
+        (OpenhongguoClient client) async {
+          final PlaybackBundle bundle =
+              bundleFrom(await client.resolvePlayback(episodeId));
+          if (!bundle.hasPlayableStream || !_isUsable(bundle)) {
+            return null;
+          }
+          return bundle;
+        },
+      );
+      if (recovered != null) {
+        _rememberPlayback(episodeId, recovered);
+        _logResolve('fresh device recovered episode=$episodeId');
+        return recovered;
+      }
+      return refreshed;
+    });
+  }
+
+  /// 写入缓存并维持条目上限（FIFO：先淘汰最早写入的那条）。
+  void _rememberPlayback(String episodeId, PlaybackBundle bundle) {
+    _cache.remove(episodeId);
+    if (_cache.length >= _cacheLimit) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[episodeId] = bundle;
+  }
+
   Future<PlaybackBundle> _resolveWithRetry(String episodeId, int epoch) async {
     for (int attempt = 0; ; attempt++) {
       try {
@@ -734,8 +791,11 @@ class SdkPlaybackRepository implements PlaybackRepository {
             return bundleFrom(result);
           },
         );
-        if (bundle.streams.isNotEmpty && epoch == (_cacheEpoch[episodeId] ?? 0)) {
-          _cache[episodeId] = bundle;
+        // 全部无法解码的结果不缓存：缓存了就等于把黑屏钉死在这集上，
+        // 每次重进都拿同一份坏流，也没机会再向服务端要别的编码。
+        if (bundle.hasPlayableStream &&
+            epoch == (_cacheEpoch[episodeId] ?? 0)) {
+          _rememberPlayback(episodeId, bundle);
         }
         // 记录各清晰度编码：bytevc2 等无法解码的编码会在播放器层
         // 黑屏，取址日志看不出问题，必须在这里留痕（issue #8）。

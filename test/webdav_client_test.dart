@@ -6,7 +6,10 @@ import 'package:http/testing.dart';
 
 import 'package:apexduanju/services/webdav_client.dart';
 
-const String _password = 'test' '-only' '-fixture';
+const String _password =
+    'test'
+    '-only'
+    '-fixture';
 
 const WebDavConfig _config = WebDavConfig(
   serverUrl: 'https://dav.jianguoyun.com/dav',
@@ -72,7 +75,11 @@ void main() {
     await client.upload('{"ok":true}');
 
     expect(sent.method, 'PUT');
-    expect(sent.url.pathSegments, <String>['dav', 'ApexDrama', 'watch-sync.json']);
+    expect(sent.url.pathSegments, <String>[
+      'dav',
+      'ApexDrama',
+      'watch-sync.json',
+    ]);
     expect(sent.headers['Authorization'], startsWith('Basic '));
     expect(sent.headers['Content-Type'], contains('application/json'));
   });
@@ -116,6 +123,82 @@ void main() {
               'message',
               contains('上传同步文件失败'),
             ),
+      ),
+    );
+  });
+
+  test('downloadFile 带回强 ETag，供上传做并发保护', () async {
+    final WebDavClient client = _client(
+      (http.Request _) async => http.Response(
+        '{}',
+        200,
+        headers: <String, String>{'etag': '"abc123"'},
+      ),
+    );
+    final WebDavFile file = await client.downloadFile();
+    expect(file.content, '{}');
+    expect(file.etag, '"abc123"');
+  });
+
+  test('downloadFile 丢弃弱 ETag（不能用于 If-Match）', () async {
+    final WebDavClient client = _client(
+      (http.Request _) async => http.Response(
+        '{}',
+        200,
+        headers: <String, String>{'etag': 'W/"abc123"'},
+      ),
+    );
+    expect((await client.downloadFile()).etag, isNull);
+  });
+
+  test('上传已有文件时带上 If-Match 比对 ETag', () async {
+    late http.Request sent;
+    final WebDavClient client = _client((http.Request request) async {
+      sent = request;
+      return http.Response('', 204);
+    });
+    await client.upload(
+      '{}',
+      basedOn: (content: '{"old":true}', etag: '"abc123"'),
+    );
+    expect(sent.headers['if-match'], '"abc123"');
+    expect(sent.headers.containsKey('if-none-match'), isFalse);
+  });
+
+  test('首次创建时用 If-None-Match: * 防止覆盖别的设备刚写的文件', () async {
+    late http.Request sent;
+    final WebDavClient client = _client((http.Request request) async {
+      sent = request;
+      return http.Response('', 201);
+    });
+    await client.upload('{}', basedOn: (content: null, etag: null));
+    expect(sent.headers['if-none-match'], '*');
+    expect(sent.headers.containsKey('if-match'), isFalse);
+  });
+
+  test('不传 basedOn 时保持原来的无条件 PUT', () async {
+    late http.Request sent;
+    final WebDavClient client = _client((http.Request request) async {
+      sent = request;
+      return http.Response('', 201);
+    });
+    await client.upload('{}');
+    expect(sent.headers.containsKey('if-match'), isFalse);
+    expect(sent.headers.containsKey('if-none-match'), isFalse);
+  });
+
+  test('412 冲突原样抛出，由同步层决定重试', () async {
+    final WebDavClient client = _client(
+      (http.Request _) async => http.Response('', 412),
+    );
+    await expectLater(
+      client.upload('{}', basedOn: (content: '{}', etag: '"abc123"')),
+      throwsA(
+        isA<WebDavException>().having(
+          (WebDavException e) => e.statusCode,
+          'statusCode',
+          412,
+        ),
       ),
     );
   });
