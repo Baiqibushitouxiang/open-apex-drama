@@ -10,19 +10,30 @@ import '../../models/playback.dart';
 import '../../models/search_results.dart';
 import '../../models/series_detail.dart';
 import '../mappers.dart';
+import '../recommend_rotation.dart';
 import '../remote/openhongguo_service.dart';
 import 'repositories.dart';
 
 /// 基于水果端 SDK 的实现。
 class SdkCatalogRepository implements CatalogRepository {
-  SdkCatalogRepository({OpenhongguoService? service, DateTime Function()? now})
-      : _service = service ?? OpenhongguoService.instance,
-        _now = now ?? DateTime.now;
+  SdkCatalogRepository({
+    OpenhongguoService? service,
+    DateTime Function()? now,
+    Set<String> Function()? watchedSeriesIds,
+  })  : _service = service ?? OpenhongguoService.instance,
+        _now = now ?? DateTime.now,
+        _watchedSource = watchedSeriesIds;
 
   final OpenhongguoService _service;
 
   /// 季数探测冷却用的时间源；可注入便于测试。
   final DateTime Function() _now;
+
+  /// 观看历史里的剧 id；推荐区据此把看过的排到后面。
+  /// 数据层不直接依赖 Riverpod，由 provider 注入读取方式。
+  final Set<String> Function()? _watchedSource;
+
+  Set<String> get _watched => _watchedSource?.call() ?? const <String>{};
 
   Future<T> _guard<T>(Future<T> Function(OpenhongguoClient client) run) async {
     try {
@@ -304,6 +315,13 @@ class SdkCatalogRepository implements CatalogRepository {
   /// 也避免推荐位每次刷新出不同内容。过期后重新拉取，失败时退回旧数据。
   static const Duration _detailCacheTtl = Duration(minutes: 10);
   static const int _detailCacheLimit = 40;
+
+  /// 推荐候选池最多翻的页数：一页约十条，三页足够让不同剧切出不同窗口，
+  /// 又不至于一次把匿名目录额度吃光；结果按类型缓存十分钟。
+  static const int _recommendPoolPages = 3;
+
+  /// 推荐位一次展示的条数（横向列表，约一屏四张）。
+  static const int _recommendCount = 10;
   final Map<String, _CachedDetail> _detailCache = <String, _CachedDetail>{};
 
   /// 进行中的详情请求：同一部剧的并发调用复用同一个 Future，
@@ -341,17 +359,21 @@ class SdkCatalogRepository implements CatalogRepository {
         final Future<Album> albumFuture = client
             .seasons(seriesId)
             .catchError((Object _) => Album());
-        final Future<List<Drama>> sameKindFuture = kind == '短剧'
-            ? Future<List<Drama>>.value(const <Drama>[])
-            : _discoverSameKind(client, kind);
+        final Future<List<Drama>> poolFuture = _recommendPool(client, kind);
         final Recommend recommend = await recommendFuture;
         final Album album = await albumFuture;
-        final List<Drama> sameKind = await sameKindFuture;
+        final List<Drama> pool = await poolFuture;
         final _Recommendation recommendation = _recommendationFor(
           series: series,
           recommend: recommend,
           kind: kind,
-          sameKind: sameKind,
+          pool: pool,
+          watched: _watched,
+        );
+        debugPrint(
+          '[recommend:$seriesId] kind=$kind pool=${pool.length} '
+          'title=${recommendation.title} n=${recommendation.items.length} '
+          '${recommendation.items.take(3).map((Drama d) => d.title).join(' / ')}',
         );
         return SeriesDetailData(
           drama: dramaFromSeries(series, kind: kind),
@@ -400,13 +422,59 @@ class SdkCatalogRepository implements CatalogRepository {
     }
   }
 
+  /// 推荐候选池：同类型频道翻若干页的结果。
+  /// 池子越大，不同剧轮转出来的差异越明显；按类型缓存摊薄多页请求的额度开销。
+  Future<List<Drama>> _recommendPool(OpenhongguoClient client, String kind) async {
+    // 频道名要走映射表：短剧对应「真人剧」频道，直接传中文类型名服务端不认。
+    final String? channel = kDiscoverChannels[kind];
+    if (channel == null) {
+      return const <Drama>[];
+    }
+    final _CachedFeed? cached = _kindFeedCache[kind];
+    if (cached != null && cached.isFresh) {
+      return cached.items;
+    }
+    final List<Drama> pool = <Drama>[];
+    String cursor = '';
+    for (int page = 0; page < _recommendPoolPages; page++) {
+      try {
+        final PagedResult<SeriesSummary> result = await client.discover(
+          DiscoverOptions(
+            channel: channel,
+            cursor: cursor.isEmpty ? null : cursor,
+          ),
+        );
+        for (final SeriesSummary item in result.items) {
+          if (item.id.isEmpty || item.episodeCount <= 0) {
+            continue;
+          }
+          pool.add(dramaFromSummary(item, kind: kind));
+        }
+        if (!result.hasMore || result.cursor.isEmpty) {
+          break;
+        }
+        cursor = result.cursor;
+      } catch (_) {
+        // 翻页失败就用手上已有的部分，不回退整块推荐。
+        break;
+      }
+    }
+    if (pool.isEmpty) {
+      return cached?.items ?? const <Drama>[];
+    }
+    _kindFeedCache[kind] = _CachedFeed(pool);
+    return pool;
+  }
+
   /// 统一处理详情页推荐：匿名接口固定回通用的「更多好剧」（与当前剧无关、
-  /// 且恒为真人剧），非真人剧时改用同类型频道内容，替换不到就隐藏推荐区。
+  /// 且恒为真人剧），这里把通用榜单（仅短剧可信）与频道池合并后轮转，
+  /// 让不同剧拿到不同的一组，同题材优先并排除看过的。
   static _Recommendation _recommendationFor({
     required Series series,
     required Recommend recommend,
     required String kind,
-    required List<Drama> sameKind,
+    required List<Drama> pool,
+    required Set<String> watched,
   }) {
     final String cellTitle = recommend.cellTitle.trim();
     final List<Drama> generic = <Drama>[
@@ -420,51 +488,65 @@ class SdkCatalogRepository implements CatalogRepository {
         items: generic,
       );
     }
-    if (kind == '短剧') {
-      return _Recommendation(title: cellTitle, items: generic);
+    // 非短剧类型不信通用榜单（那是全真人剧），只用同类型频道池，
+    // 拿不到就隐藏推荐区，避免漫剧下面挂一排真人剧。
+    final List<Drama> source = kind == '短剧'
+        ? <Drama>[...generic, ...pool]
+        : pool;
+    final List<Drama> candidates = <Drama>[];
+    final Set<String> seen = <String>{};
+    for (final Drama item in source) {
+      if (item.id == series.id || !seen.add(item.id)) {
+        continue;
+      }
+      candidates.add(item);
     }
-    final List<Drama> candidates = <Drama>[
-      for (final Drama item in sameKind)
-        if (item.id != series.id) item,
-    ];
     if (candidates.isEmpty) {
-      return const _Recommendation(title: '', items: <Drama>[]);
+      return kind == '短剧'
+          ? _Recommendation(title: cellTitle, items: generic)
+          : const _Recommendation(title: '', items: <Drama>[]);
     }
-    return _Recommendation(title: '更多$kind', items: candidates);
+    return _Recommendation(
+      title: kind == '短剧' ? cellTitle : '更多$kind',
+      items: _rotationSlice(
+        candidates,
+        seed: series.id,
+        category: series.category,
+        watched: watched,
+      ),
+    );
   }
 
-  /// 按类型取首页频道内容当推荐；没有对应频道的类型（电视剧）返回空。
-  /// 频道列表按类型缓存，连续打开漫剧/电影详情时推荐位不再重复等待。
-  Future<List<Drama>> _discoverSameKind(
-    OpenhongguoClient client,
-    String kind,
-  ) async {
-    final String channel = switch (kind) {
-      '漫剧' => '漫剧',
-      '电影' => '电影',
-      _ => '',
-    };
-    if (channel.isEmpty) {
-      return const <Drama>[];
+  /// 以当前剧 id 的稳定哈希为起点做环形切片：不同剧看到不同的窗口，
+  /// 同一部剧结果稳定（详情缓存期内不会跳动）。
+  static List<Drama> _rotationSlice(
+    List<Drama> pool, {
+    required String seed,
+    required String category,
+    required Set<String> watched,
+  }) {
+    final List<Drama> ordered = rotateFrom(pool, seed);
+    final List<Drama> fresh = <Drama>[
+      for (final Drama item in ordered)
+        if (!watched.contains(item.id)) item,
+    ];
+    // 排除看过后不足一屏，就把看过的按同样顺序补在末尾，避免推荐位变短。
+    final List<Drama> picked = <Drama>[
+      ...fresh,
+      if (fresh.length < _recommendCount)
+        for (final Drama item in ordered)
+          if (watched.contains(item.id)) item,
+    ].take(_recommendCount).toList(growable: false);
+    final String target = category.trim();
+    if (target.isEmpty) {
+      return picked;
     }
-    final _CachedFeed? cached = _kindFeedCache[kind];
-    if (cached != null && cached.isFresh) {
-      return cached.items;
-    }
-    try {
-      final PagedResult<SeriesSummary> page = await client.discover(
-        DiscoverOptions(channel: channel),
-      );
-      final List<Drama> items = <Drama>[
-        for (final SeriesSummary item in page.items)
-          if (item.id.isNotEmpty && item.episodeCount > 0)
-            dramaFromSummary(item, kind: kind),
-      ];
-      _kindFeedCache[kind] = _CachedFeed(items);
-      return items;
-    } catch (_) {
-      return cached?.items ?? const <Drama>[];
-    }
+    return <Drama>[
+      for (final Drama item in picked)
+        if (item.category == target) item,
+      for (final Drama item in picked)
+        if (item.category != target) item,
+    ];
   }
 
   @override

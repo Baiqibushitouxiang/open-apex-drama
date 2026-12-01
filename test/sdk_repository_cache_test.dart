@@ -5,6 +5,7 @@ import 'package:openhongguo/openhongguo.dart';
 
 import 'package:apexduanju/data/repository/sdk_repositories.dart';
 import 'package:apexduanju/data/remote/openhongguo_service.dart';
+import 'package:apexduanju/models/drama.dart';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/models/series_detail.dart';
 
@@ -48,8 +49,40 @@ class _FakeClient implements OpenhongguoClient {
   }
 
   @override
-  Future<Recommend> seriesRecommend(String seriesId) async =>
-      const Recommend();
+  Future<Recommend> seriesRecommend(String seriesId) async => recommend;
+
+  /// 推荐接口的返回值；默认为空，已有用例因此不受影响。
+  Recommend recommend = const Recommend();
+
+  int discoverCalls = 0;
+  final List<String> discoverChannels = <String>[];
+
+  /// 每个频道返回的页数与每页条数；条目 id 形如 `频道-页-序号`。
+  int discoverPageCount = 1;
+  int discoverItemsPerPage = 10;
+
+  @override
+  Future<PagedResult<SeriesSummary>> discover([
+    DiscoverOptions options = const DiscoverOptions(),
+  ]) async {
+    discoverCalls++;
+    final String channel = options.channel ?? '推荐';
+    discoverChannels.add(channel);
+    final int page = int.tryParse(options.cursor ?? '') ?? 0;
+    final bool hasMore = page + 1 < discoverPageCount;
+    return PagedResult<SeriesSummary>(
+      items: <SeriesSummary>[
+        for (int i = 0; i < discoverItemsPerPage; i++)
+          SeriesSummary(
+            id: '$channel-$page-$i',
+            title: '$channel 第$page页 第$i部',
+            episodeCount: 20,
+          ),
+      ],
+      cursor: hasMore ? '${page + 1}' : '',
+      hasMore: hasMore,
+    );
+  }
 
   @override
   Future<Album> seasons(String seriesId) async {
@@ -549,6 +582,128 @@ void main() {
       expect(errors, hasLength(1));
       expect(client.seriesCalls, 2);
       expect(data.drama.id, 's1');
+    });
+  });
+
+  group('详情页推荐', () {
+    SdkCatalogRepository catalog({Set<String> watched = const <String>{}}) {
+      return SdkCatalogRepository(
+        service: _FakeService(client),
+        watchedSeriesIds: () => watched,
+      );
+    }
+
+    /// 匿名推荐接口固定回的通用榜单：与当前剧无关，恒为真人剧。
+    List<SeriesSummary> genericItems() => <SeriesSummary>[
+          for (int i = 0; i < 8; i++)
+            SeriesSummary(id: 'generic-$i', title: '通用$i', episodeCount: 30),
+        ];
+
+    test('短剧：不同剧看到不同的推荐切片', () async {
+      client.discoverPageCount = 3;
+      client.recommend = Recommend(cellTitle: '更多好剧', items: genericItems());
+      client.seriesSteps.add(() async => const Series(id: 's1', title: '甲'));
+      client.seriesSteps.add(() async => const Series(id: 's2', title: '乙'));
+      final SdkCatalogRepository r = catalog();
+
+      final SeriesDetailData first = await r.seriesDetail('s1');
+      final SeriesDetailData second = await r.seriesDetail('s2');
+
+      expect(first.recommend, hasLength(10));
+      expect(second.recommend, hasLength(10));
+      // 短剧走「真人剧」频道，而不是把中文类型名直接丢给服务端。
+      expect(client.discoverChannels, everyElement('真人剧'));
+      expect(
+        first.recommend.map((Drama d) => d.id).toList(),
+        isNot(equals(second.recommend.map((Drama d) => d.id).toList())),
+      );
+    });
+
+    test('短剧：同一部剧的结果稳定，重复进入不重新翻页', () async {
+      client.discoverPageCount = 3;
+      client.recommend = Recommend(cellTitle: '更多好剧', items: genericItems());
+      client.seriesSteps.add(() async => const Series(id: 's1'));
+      final SdkCatalogRepository r = catalog();
+
+      final SeriesDetailData first = await r.seriesDetail('s1');
+      final int callsAfterFirst = client.discoverCalls;
+      final SeriesDetailData second = await r.seriesDetail('s1');
+
+      expect(second, same(first));
+      expect(client.discoverCalls, callsAfterFirst);
+      expect(callsAfterFirst, 3);
+    });
+
+    test('短剧：看过的剧不进推荐位', () async {
+      client.discoverPageCount = 3;
+      client.recommend = Recommend(cellTitle: '更多好剧', items: genericItems());
+      client.seriesSteps.add(() async => const Series(id: 's1'));
+      final Set<String> watched = <String>{
+        for (int i = 0; i < 10; i++) '真人剧-0-$i',
+        for (int i = 0; i < 5; i++) '真人剧-1-$i',
+      };
+
+      final SeriesDetailData data =
+          await catalog(watched: watched).seriesDetail('s1');
+
+      expect(data.recommend, hasLength(10));
+      expect(
+        data.recommend.where((Drama d) => watched.contains(d.id)),
+        isEmpty,
+      );
+    });
+
+    test('漫剧：不使用通用榜单，只用同类型频道', () async {
+      client.discoverPageCount = 2;
+      client.recommend = Recommend(cellTitle: '更多好剧', items: genericItems());
+      client.seriesSteps.add(
+        () async => const Series(
+          id: 'm1',
+          title: '漫剧甲',
+          contentType: ContentType(1004),
+        ),
+      );
+
+      final SeriesDetailData data = await catalog().seriesDetail('m1');
+
+      expect(data.recommendTitle, '更多漫剧');
+      expect(client.discoverChannels, everyElement('漫剧'));
+      expect(data.recommend, hasLength(10));
+      expect(
+        data.recommend.any((Drama d) => d.id.startsWith('generic-')),
+        isFalse,
+      );
+    });
+
+    test('电视剧：没有同类型频道时隐藏推荐区', () async {
+      client.recommend = Recommend(cellTitle: '更多好剧', items: genericItems());
+      client.seriesSteps.add(
+        () async => const Series(
+          id: 't1',
+          title: '电视剧甲',
+          contentType: ContentType(6),
+        ),
+      );
+
+      final SeriesDetailData data = await catalog().seriesDetail('t1');
+
+      expect(data.recommend, isEmpty);
+      expect(data.recommendTitle, isEmpty);
+      expect(client.discoverCalls, 0);
+    });
+
+    test('同类型连续打开两部剧，候选池只翻一次', () async {
+      client.discoverPageCount = 3;
+      client.seriesSteps.add(() async => const Series(id: 's1'));
+      client.seriesSteps.add(() async => const Series(id: 's2'));
+      final SdkCatalogRepository r = catalog();
+
+      await r.seriesDetail('s1');
+      final int callsAfterFirst = client.discoverCalls;
+      await r.seriesDetail('s2');
+
+      expect(callsAfterFirst, 3);
+      expect(client.discoverCalls, callsAfterFirst);
     });
   });
 
