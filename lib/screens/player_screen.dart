@@ -207,6 +207,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   int _episodeCount = 0;
   List<EpisodeInfo> _episodes = const <EpisodeInfo>[];
 
+  /// 选集面板的开合互斥：从点击到面板关闭全程持有，期间的重复点击直接丢弃。
+  ///
+  /// 打开面板要先取季列表（从首页直接进播放页时详情还没缓存，要等一次请求），
+  /// 这段异步窗口里页面没有任何反馈，用户会连点；没有这把锁，每次点击都会在
+  /// 请求返回后各开一层弹窗，最后叠成一摞。
+  bool _episodesSheetOpen = false;
+
   /// 当前播放的那一季对应的剧；切季时整体替换（进度/收藏都按 seriesId 记账）。
   late Drama _activeDrama = widget.drama;
 
@@ -1923,42 +1930,55 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _showEpisodes() async {
-    final List<SeasonInfo> seasons = await _loadSeasons();
-    if (!mounted) {
+    // 幂等：面板已在「准备中 / 打开中」就直接忽略，避免连点叠出多层弹窗。
+    if (_episodesSheetOpen) {
       return;
     }
-    final _EpisodePick? picked = await _showPlayerSheet<_EpisodePick>(
-      builder: (BuildContext context) => _EpisodeSheet(
-        episodes: _episodes,
-        current: _episode,
-        seasons: seasons,
-        currentSeriesId: _seriesId,
-        // 点其他季时按需拉该季分集，面板内先切列表、等用户选集。
-        loadEpisodes: (String seriesId) =>
-            ref.read(playbackRepositoryProvider).episodes(seriesId),
-      ),
-    );
-    if (picked == null || !mounted) {
-      return;
-    }
-    if (picked.seriesId != _seriesId) {
-      // 换季 + 换集一起生效：找到对应季信息后整条重开。
-      for (final SeasonInfo season in seasons) {
-        if (season.seriesId == picked.seriesId) {
-          _switchSeason(season, episode: picked.number);
-          break;
-        }
-      }
-      return;
-    }
-    if (picked.number != _episode) {
-      if (_switchingQuality) {
+    _episodesSheetOpen = true;
+    try {
+      // 季列表可能还没缓存（刚从首页进播放页）：只把 future 交给面板，
+      // 面板先开出来、季行等结果到了再补，不让点击表现为「没反应」。
+      final Future<List<SeasonInfo>> seasonsFuture = _loadSeasons();
+      final _EpisodePick? picked = await _showPlayerSheet<_EpisodePick>(
+        builder: (BuildContext context) => _EpisodeSheet(
+          episodes: _episodes,
+          current: _episode,
+          seasonsFuture: seasonsFuture,
+          currentSeriesId: _seriesId,
+          // 点其他季时按需拉该季分集，面板内先切列表、等用户选集。
+          loadEpisodes: (String seriesId) =>
+              ref.read(playbackRepositoryProvider).episodes(seriesId),
+        ),
+      );
+      if (picked == null || !mounted) {
         return;
       }
-      _persistProgress(force: true);
-      if (_isWindowsPlatform) _disposePreload();
-      setState(() => _episode = picked.number);
-      _boot();
+      if (picked.seriesId != _seriesId) {
+        // 换季 + 换集一起生效：找到对应季信息后整条重开。
+        // 面板能点到其他季，说明季列表早就回来了，这里不会真的等。
+        final List<SeasonInfo> seasons = await seasonsFuture;
+        if (!mounted) {
+          return;
+        }
+        for (final SeasonInfo season in seasons) {
+          if (season.seriesId == picked.seriesId) {
+            _switchSeason(season, episode: picked.number);
+            break;
+          }
+        }
+        return;
+      }
+      if (picked.number != _episode) {
+        if (_switchingQuality) {
+          return;
+        }
+        _persistProgress(force: true);
+        if (_isWindowsPlatform) _disposePreload();
+        setState(() => _episode = picked.number);
+        _boot();
+      }
+    } finally {
+      _episodesSheetOpen = false;
     }
   }
 
@@ -4551,17 +4571,17 @@ class _EpisodeSheet extends StatefulWidget {
   const _EpisodeSheet({
     required this.episodes,
     required this.current,
-    required this.seasons,
+    required this.seasonsFuture,
     required this.currentSeriesId,
     required this.loadEpisodes,
   });
 
-  /// 当前播放季的分集（首屏直接复用，不重复请求）。
+  /// 当前播放季的分集（首屏直接复用，不重复请求）；为空表示还没拉回来。
   final List<EpisodeInfo> episodes;
   final int current;
 
-  /// 多季剧的季列表；不足两季时不显示季行。
-  final List<SeasonInfo> seasons;
+  /// 多季剧的季列表（可能还在请求中）；不足两季时不显示季行。
+  final Future<List<SeasonInfo>> seasonsFuture;
   final String currentSeriesId;
 
   /// 按季拉分集；点其他季时按需调用。
@@ -4574,17 +4594,37 @@ class _EpisodeSheet extends StatefulWidget {
 class _EpisodeSheetState extends State<_EpisodeSheet> {
   late String _seriesId = widget.currentSeriesId;
   late List<EpisodeInfo> _episodes = widget.episodes;
+  List<SeasonInfo> _seasons = const <SeasonInfo>[];
   bool _loading = false;
   String? _error;
 
   /// 季切换请求序号：连点多个季时只认最后一次的结果。
   int _seasonToken = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    // 面板先开、数据后补：季列表在请求中，或刚进播放页分集还没回来，
+    // 都先让面板立即可见，不让用户觉得点了没反应。
+    unawaited(_loadSeasons());
+    if (widget.episodes.isEmpty) {
+      _loading = true; // initState 里直接赋值即可，无需 setState
+      unawaited(_fetchEpisodes(_seriesId));
+    }
+  }
+
+  Future<void> _loadSeasons() async {
+    final List<SeasonInfo> seasons = await widget.seasonsFuture;
+    if (!mounted) {
+      return;
+    }
+    setState(() => _seasons = seasons);
+  }
+
   Future<void> _selectSeason(SeasonInfo season) async {
     if (season.seriesId == _seriesId) {
       return;
     }
-    final int token = ++_seasonToken;
     final bool empty = season.episodeCount <= 0;
     setState(() {
       _seriesId = season.seriesId;
@@ -4595,8 +4635,14 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
     if (empty) {
       return;
     }
+    await _fetchEpisodes(season.seriesId);
+  }
+
+  /// 拉某一季的分集：点季切换与「面板先开后补首屏」共用，只认最后一次请求。
+  Future<void> _fetchEpisodes(String seriesId) async {
+    final int token = ++_seasonToken;
     try {
-      final List<EpisodeInfo> list = await widget.loadEpisodes(season.seriesId);
+      final List<EpisodeInfo> list = await widget.loadEpisodes(seriesId);
       if (!mounted || token != _seasonToken) {
         return;
       }
@@ -4633,17 +4679,17 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             PlayerSheetHeader(title: '选集', subtitle: subtitle),
-            if (widget.seasons.length > 1)
+            if (_seasons.length > 1)
               SizedBox(
                 height: 40,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  itemCount: widget.seasons.length,
+                  itemCount: _seasons.length,
                   separatorBuilder: (BuildContext _, int _) =>
                       const SizedBox(width: 8),
                   itemBuilder: (BuildContext context, int index) {
-                    final SeasonInfo season = widget.seasons[index];
+                    final SeasonInfo season = _seasons[index];
                     final bool selected = season.seriesId == _seriesId;
                     return Material(
                       color: selected
