@@ -38,6 +38,18 @@ if [ -z "$VERSION" ]; then
 fi
 echo "==> 版本 $VERSION"
 
+# CocoaPods < 1.12 生成的 xcconfig / 脚本里用的是 DT_TOOLCHAIN_DIR，新版
+# Xcode（15+）拒绝求值，报 "DT_TOOLCHAIN_DIR cannot be used to evaluate ..."。
+# 新版 CocoaPods 已修正，但不是所有机器都装得上；这里在 pod install 之后、
+# xcodebuild 之前就地替换。Pods/ 不入库，所以补丁必须留在脚本里。
+MACOS_DIR="$REPO_ROOT/macos"
+if [ -d "$MACOS_DIR/Pods" ] && grep -rqs "DT_TOOLCHAIN_DIR" "$MACOS_DIR/Pods"; then
+  echo "==> 修正 DT_TOOLCHAIN_DIR（CocoaPods 与新版 Xcode 的已知不兼容）"
+  grep -rl "DT_TOOLCHAIN_DIR" "$MACOS_DIR/Pods" | while IFS= read -r f; do
+    sed -i '' 's/DT_TOOLCHAIN_DIR/TOOLCHAIN_DIR/g' "$f"
+  done
+fi
+
 echo "==> flutter build macos --release"
 flutter build macos --release
 
@@ -61,14 +73,19 @@ esac
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
-cp -R "$APP" "$STAGE/$APP_NAME.app"
+# zip 里要放 .app 和使用说明两个顶层条目，且都从压缩包根开始，
+# 所以把它们放进一个空目录、整目录打包（ditto 只接受单一 source）。
+PAYLOAD="$STAGE/payload"
+mkdir -p "$PAYLOAD"
+
+cp -R "$APP" "$PAYLOAD/$APP_NAME.app"
 
 # ad-hoc 签名：免费分发只能到这一步。签名覆盖整个 .app，内含的 Go 静态库
 # 代码已经在主可执行文件里，不需要单独签。
 echo "==> ad-hoc 签名"
-codesign --force --deep --sign - "$STAGE/$APP_NAME.app"
+codesign --force --deep --sign - "$PAYLOAD/$APP_NAME.app"
 
-cat > "$STAGE/使用说明.txt" <<'README'
+cat > "$PAYLOAD/使用说明.txt" <<'README'
 ApexDrama（macOS）
 
 安装
@@ -102,11 +119,9 @@ rm -f "$ZIP"
 
 echo "==> 打包 $ZIP"
 # ditto 保留资源分支与符号链接，zip 解出来才能正常双击。
-(
-  cd "$STAGE"
-  ditto -c -k --sequesterRsrc \
-    "$APP_NAME.app" "使用说明.txt" "$ZIP"
-)
+# -c 打包、-k 用 zip 格式；源是 payload 目录，压缩包内即为
+# ApexDrama.app/ 与 使用说明.txt/ 两个顶层条目。
+ditto -c -k --sequesterRsrc "$PAYLOAD" "$ZIP"
 
 echo
 echo "完成：$ZIP"
