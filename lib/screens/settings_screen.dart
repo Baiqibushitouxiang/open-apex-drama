@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_state/appearance.dart';
+import '../app_state/playback_prefs.dart';
 import '../app_state/profile.dart';
 import '../providers/sync_providers.dart';
 import '../services/update_prompt.dart';
@@ -12,7 +13,9 @@ import '../widgets/ambient_glow.dart';
 import '../widgets/page_header.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/setting_tile.dart';
+import '../widgets/settings_group.dart';
 import 'about_screen.dart';
+import 'playback_settings_screen.dart';
 import 'placeholder_screen.dart';
 import 'sdk_debug_screen.dart';
 import 'webdav_sync_screen.dart';
@@ -86,6 +89,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  /// 播放设置右侧摘要：当前倍速 + 默认清晰度，方便一眼看出播放偏好。
+  String _playbackSummary(double rate, String definition) {
+    final String speed = rate == rate.roundToDouble()
+        ? rate.toStringAsFixed(0)
+        : '$rate';
+    return '倍速 ${speed}x · ${playbackDefinitionLabel(definition)}';
+  }
+
   /// 设置页右侧状态：未配置 / 当前同步方式简称。
   String? _syncSummary(WebDavSyncState? state) {
     if (state == null) {
@@ -117,7 +128,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: ListView(
                 padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 28),
                 children: <Widget>[
-                  _SettingsGroup(
+                  SettingsGroup(
                     children: <Widget>[
                       SettingTile(
                         icon: Icons.brightness_auto_outlined,
@@ -155,7 +166,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  _SettingsGroup(
+                  SettingsGroup(
                     children: <Widget>[
                       SettingTile(
                         icon: Icons.cloud_sync_outlined,
@@ -167,7 +178,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  _SettingsGroup(
+                  SettingsGroup(
                     children: <Widget>[
                       SettingTile(
                         icon: Icons.person_outline_rounded,
@@ -178,20 +189,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           Icons.person_outline_rounded,
                         ),
                       ),
-                      SettingTile(
-                        icon: Icons.play_circle_outline_rounded,
-                        title: '播放设置',
-                        onTap: () => _open(
-                          context,
-                          '播放设置',
-                          Icons.play_circle_outline_rounded,
-                        ),
-                      ),
-                      SettingTile(
-                        icon: Icons.hd_outlined,
-                        title: '清晰度选择',
-                        value: '1080P',
-                        onTap: () => _open(context, '清晰度选择', Icons.hd_outlined),
+                      ValueListenableBuilder<double>(
+                        valueListenable: playbackRateNotifier,
+                        builder: (BuildContext context, double rate, _) {
+                          return ValueListenableBuilder<String>(
+                            valueListenable: preferredDefinitionNotifier,
+                            builder:
+                                (
+                                  BuildContext context,
+                                  String definition,
+                                  Widget? child,
+                                ) {
+                                  return SettingTile(
+                                    icon: Icons.play_circle_outline_rounded,
+                                    title: '播放设置',
+                                    value: _playbackSummary(rate, definition),
+                                    onTap: () =>
+                                        openPlaybackSettings(context),
+                                  );
+                                },
+                          );
+                        },
                       ),
                       SettingTile(
                         icon: Icons.notifications_none_rounded,
@@ -281,26 +299,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SettingsGroup extends StatelessWidget {
-  const _SettingsGroup({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppColors colors = context.colors;
-    return Material(
-      color: colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colors.hairline, width: 0.8),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: children),
     );
   }
 }
