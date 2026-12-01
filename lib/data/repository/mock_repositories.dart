@@ -196,6 +196,11 @@ class MockPlaybackRepository implements PlaybackRepository {
   @override
   void invalidate(String episodeId) {}
 
+  /// 固定测试流不存在编码问题，恢复路径与普通解析一致。
+  @override
+  Future<PlaybackBundle> resolveForPlayback(String episodeId) =>
+      resolve(episodeId);
+
   @override
   Future<PlaybackBundle> resolve(String episodeId) async {
     await Future<void>.delayed(const Duration(milliseconds: 400));

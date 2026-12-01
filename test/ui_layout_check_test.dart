@@ -1510,6 +1510,10 @@ class _ThirtyEpisodePlaybackRepository implements PlaybackRepository {
   void invalidate(String episodeId) {}
 
   @override
+  Future<PlaybackBundle> resolveForPlayback(String episodeId) =>
+      resolve(episodeId);
+
+  @override
   Future<List<DanmakuCue>> danmaku(String seriesId, String episodeId) async {
     return const <DanmakuCue>[];
   }
