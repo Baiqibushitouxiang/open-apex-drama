@@ -2,9 +2,10 @@
 
 第三方短剧客户端，非官方、免登录、免费使用。
 
+![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS-3DDC84?style=for-the-badge)
+
 <a href="https://trendshift.io/repositories/367301?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-367301" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/367301/daily?language=Dart" alt="Sxuan-Coder%2Fopen-apex-drama | Trendshift" width="250" height="55"></a>
 
-![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS-3DDC84?style=flat)
 [![Downloads](https://img.shields.io/github/downloads/Sxuan-Coder/open-apex-drama/total?style=for-the-badge&color=FFD559)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue?style=for-the-badge)](https://www.gnu.org/licenses/agpl-3.0)
 [![官网](https://img.shields.io/badge/官网-apexdrama.sxapex.com-FF6B9D?style=for-the-badge&logo=googlechrome&logoColor=white)](https://apexdrama.sxapex.com)
@@ -24,18 +25,14 @@
   </tr>
 </table>
 
-### 桌面端（Windows）
+### 桌面端（macOS）
 
 <table>
-  <tr><th>首页</th><th>播放页</th></tr>
+  <tr><th>首页</th><th>播放页</th><th>榜单</th></tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-home.jpg" width="400"></td>
-    <td><img src="docs/screenshots/desktop-player.jpg" width="400"></td>
-  </tr>
-  <tr><th>详情</th><th>榜单</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/desktop-detail.jpg" width="400"></td>
-    <td><img src="docs/screenshots/desktop-rank.jpg" width="400"></td>
+    <td><img src="docs/screenshots/macos-home.jpg" width="400"></td>
+    <td><img src="docs/screenshots/macos-player.jpg" width="400"></td>
+    <td><img src="docs/screenshots/macos-rank.jpg" width="400"></td>
   </tr>
 </table>
 
