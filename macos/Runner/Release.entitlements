@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 关闭沙盒：本项目不上架 Mac App Store，而沙盒下写 ~/Downloads、
+	     用 Process 拉起系统程序都会被拦。关闭后仍可 ad-hoc 签名分发，
+	     见 docs/build.md 的 macOS 分发说明。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<!-- 拉短剧数据与视频流。模板的 Release 配置默认没有这条，漏了会让
+	     release 包的每个请求都失败。 -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

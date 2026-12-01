@@ -51,10 +51,11 @@ void main() {
         },
       );
       expect(
-        entry?.downloadFor(windows: true),
+        entry?.downloadFor(target: UpdateTarget.windows),
         'https://example.com/setup.exe',
       );
-      expect(entry?.downloadFor(windows: false), isNull);
+      expect(entry?.downloadFor(target: UpdateTarget.android), isNull);
+      expect(entry?.downloadFor(target: UpdateTarget.macos), isNull);
     });
   });
 
@@ -69,26 +70,48 @@ void main() {
   });
 
   group('UpdateManifest.assetUrl', () {
+    String urlFor(UpdateTarget target) => UpdateManifest.assetUrl(
+      owner: 'o',
+      repo: 'r',
+      version: '1.5.1',
+      target: target,
+    );
+
     test('Windows 用 setup.exe，Android 用 arm64 APK', () {
       expect(
-        UpdateManifest.assetUrl(
-          owner: 'o',
-          repo: 'r',
-          version: '1.5.1',
-          windows: true,
-        ),
+        urlFor(UpdateTarget.windows),
         'https://github.com/o/r/releases/download/v1.5.1/'
         'ApexDrama-1.5.1-windows-x64-setup.exe',
       );
       expect(
-        UpdateManifest.assetUrl(
-          owner: 'o',
-          repo: 'r',
-          version: '1.5.1',
-          windows: false,
-        ),
+        urlFor(UpdateTarget.android),
         'https://github.com/o/r/releases/download/v1.5.1/'
         'ApexDrama-v1.5.1-arm64-v8a.apk',
+      );
+    });
+
+    test('macOS 用 universal zip，不带 v 前缀', () {
+      expect(
+        urlFor(UpdateTarget.macos),
+        'https://github.com/o/r/releases/download/v1.5.1/'
+        'ApexDrama-1.5.1-macos-universal.zip',
+      );
+    });
+  });
+
+  group('UpdateTarget.current', () {
+    test('按平台取目标，非桌面回落 Android', () {
+      expect(
+        UpdateTarget.current(isWindows: true, isMacos: false),
+        UpdateTarget.windows,
+      );
+      expect(
+        UpdateTarget.current(isWindows: false, isMacos: true),
+        UpdateTarget.macos,
+      );
+      expect(
+        UpdateTarget.current(isWindows: false, isMacos: false),
+        UpdateTarget.android,
       );
     });
   });
