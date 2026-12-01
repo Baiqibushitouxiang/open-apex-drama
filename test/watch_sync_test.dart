@@ -57,13 +57,35 @@ class _FakeWebDavClient extends WebDavClient {
   String? content;
   int uploadCount = 0;
 
+  /// 云端当前的强 ETag；null 表示服务端不给。
+  String? etag;
+
+  /// 接下来几次上传返回 412（模拟另一台设备抢先写入）。
+  int pendingConflicts = 0;
+
+  /// 412 发生时模拟「那台设备已经写进了新内容」。
+  void Function()? onConflict;
+
+  /// 上传耗时期间本机继续写入的模拟钩子。
+  Future<void> Function()? duringUpload;
+
+  @override
+  Future<WebDavFile> downloadFile() async => (content: content, etag: etag);
+
   @override
   Future<String?> download() async => content;
 
   @override
-  Future<void> upload(String content) async {
+  Future<void> upload(String content, {WebDavFile? basedOn}) async {
+    if (pendingConflicts > 0) {
+      pendingConflicts--;
+      onConflict?.call();
+      throw const WebDavException('版本冲突', statusCode: 412);
+    }
+    await duringUpload?.call();
     this.content = content;
     uploadCount++;
+    etag = '"v$uploadCount"';
   }
 
   @override
@@ -166,10 +188,9 @@ void main() {
           deletedFavorites: <String, int>{'gone': base - 1500},
         ),
       );
-      expect(
-        merged.favorites.map((WatchSnapshot e) => e.seriesId),
-        <String>['keep'],
-      );
+      expect(merged.favorites.map((WatchSnapshot e) => e.seriesId), <String>[
+        'keep',
+      ]);
     });
 
     test('history is capped at the store limit', () {
@@ -251,7 +272,9 @@ void main() {
       final _FakeWebDavClient client = _FakeWebDavClient();
 
       final WatchStore phone = WatchStore.inMemory(
-        history: <WatchSnapshot>[_entry('a', episode: 4, progress: 44, at: 100)],
+        history: <WatchSnapshot>[
+          _entry('a', episode: 4, progress: 44, at: 100),
+        ],
         favorites: <WatchSnapshot>[_entry('b', at: 90)],
       );
       final WatchSyncResult first = await WatchSyncService(
@@ -285,9 +308,10 @@ void main() {
 
       await phone.removeHistory('a');
       await WatchSyncService(config: client.config, client: client).sync(phone);
-      await WatchSyncService(config: client.config, client: client).sync(
-        desktop,
-      );
+      await WatchSyncService(
+        config: client.config,
+        client: client,
+      ).sync(desktop);
 
       expect(phone.history(), isEmpty);
       expect(desktop.history(), isEmpty);
@@ -354,10 +378,9 @@ void main() {
       expect(result.uploaded, isTrue);
       expect(result.pulledRecords, 0);
       final SyncDocument remote = SyncDocument.fromJsonString(client.content!);
-      expect(
-        remote.history.map((WatchSnapshot e) => e.seriesId),
-        <String>['local'],
-      );
+      expect(remote.history.map((WatchSnapshot e) => e.seriesId), <String>[
+        'local',
+      ]);
       expect(remote.favorites, isEmpty);
       // 本地数据不被云端内容改写。
       expect(store.history().single.seriesId, 'local');
@@ -377,6 +400,84 @@ void main() {
       await service.sync(store);
       await service.sync(store);
       expect(client.uploadCount, 1);
+    });
+
+    test('另一个设备抢先写入（412）时重新合并，不覆盖它的记录', () async {
+      final _FakeWebDavClient client = _FakeWebDavClient()
+        ..content = _doc(history: <WatchSnapshot>[_entry('phone', at: 200)])
+            .toJsonString()
+        ..etag = '"e1"'
+        ..pendingConflicts = 1;
+      client.onConflict = () {
+        // 抢写的那台设备又写了一条记录，云端版本随之前进。
+        final SyncDocument cloud = SyncDocument.fromJsonString(client.content!);
+        client.content = _doc(
+          history: <WatchSnapshot>[...cloud.history, _entry('other', at: 300)],
+        ).toJsonString();
+        client.etag = '"e2"';
+      };
+
+      final WatchStore desktop = WatchStore.inMemory(
+        history: <WatchSnapshot>[_entry('desktop', at: 100)],
+      );
+      final WatchSyncResult result = await WatchSyncService(
+        config: client.config,
+        client: client,
+      ).sync(desktop);
+
+      expect(result.uploaded, isTrue);
+      expect(
+        desktop.history().map((WatchSnapshot e) => e.seriesId).toSet(),
+        <String>{'desktop', 'phone', 'other'},
+      );
+      // 对端记录也留在云端，没有被本机覆盖掉。
+      final SyncDocument cloud = SyncDocument.fromJsonString(client.content!);
+      expect(
+        cloud.history.map((WatchSnapshot e) => e.seriesId).toSet(),
+        <String>{'desktop', 'phone', 'other'},
+      );
+    });
+
+    test('冲突超过重试上限时把错误交给上层', () async {
+      final _FakeWebDavClient client = _FakeWebDavClient()
+        ..content = _doc(history: <WatchSnapshot>[_entry('phone', at: 200)])
+            .toJsonString()
+        ..etag = '"e1"'
+        ..pendingConflicts = 5;
+      final WatchStore store = WatchStore.inMemory(
+        history: <WatchSnapshot>[_entry('desktop', at: 100)],
+      );
+
+      await expectLater(
+        WatchSyncService(config: client.config, client: client).sync(store),
+        throwsA(
+          isA<WebDavException>().having(
+            (WebDavException e) => e.statusCode,
+            'statusCode',
+            412,
+          ),
+        ),
+      );
+      expect(client.uploadCount, 0);
+    });
+
+    test('上传期间新写入的进度不会被打回上传前的旧值', () async {
+      final _FakeWebDavClient client = _FakeWebDavClient();
+      final WatchStore store = WatchStore.inMemory(
+        history: <WatchSnapshot>[
+          _entry('a', episode: 1, progress: 10, at: 100),
+        ],
+      );
+      client.duringUpload = () async {
+        await store.upsertHistory(
+          _entry('a', episode: 3, progress: 66, at: 500),
+        );
+      };
+
+      await WatchSyncService(config: client.config, client: client).sync(store);
+
+      expect(store.history().single.lastEpisodeNumber, 3);
+      expect(store.history().single.progressSeconds, 66);
     });
   });
 
