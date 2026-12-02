@@ -289,6 +289,63 @@ void main() {
       expect(find.byType(PlayerScreen), findsOneWidget);
     }
 
+    /// 信息流 350ms 到达、解析还要 700ms：此刻预览播放器还没建出来。
+    Future<void> pumpFeedWhileLoading(WidgetTester tester) async {
+      await pumpApp(
+        tester,
+        size: const Size(390, 844),
+        home: WatchFeedScreen(environment: environment()),
+      );
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(created, isEmpty, reason: '预览还在解析，没有播放器');
+    }
+
+    /// 此刻真正在出声的播放器。
+    List<FakePlatformPlayer> audible() => created
+        .where((FakePlatformPlayer p) => p.state.playing && !p.disposed)
+        .toList(growable: false);
+
+    testWidgets('进入播放页时预览还在解析，也不能一起出声', (
+      WidgetTester tester,
+    ) async {
+      await pumpFeedWhileLoading(tester);
+      await tester.tap(find.text('看全集'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await settle(tester, 12);
+
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      expect(
+        created,
+        hasLength(greaterThan(1)),
+        reason: '预览播放器是在播放页打开期间才建出来的',
+      );
+      expect(audible(), hasLength(1), reason: '预览不能和播放页的声音叠在一起');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('播放页打开期间才开完流的预览，返回后接着出声', (
+      WidgetTester tester,
+    ) async {
+      await pumpFeedWhileLoading(tester);
+      await tester.tap(find.text('看全集'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await settle(tester, 12);
+
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      await settle(tester, 6);
+
+      expect(find.byType(PlayerScreen), findsNothing);
+      final List<FakePlatformPlayer> playing = audible();
+      expect(playing, hasLength(1), reason: '回到信息流应继续出声');
+      expect(playing.single.calls, contains('play'));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a sleep-timer close leaves the feed paused', (
       WidgetTester tester,
     ) async {
