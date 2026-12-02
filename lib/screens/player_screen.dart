@@ -22,6 +22,7 @@ import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
 import '../player/player_environment.dart';
+import '../player/player_shutdown.dart';
 import '../player/sleep_timer.dart';
 import '../player/video_output.dart';
 import '../services/drama_share.dart';
@@ -767,16 +768,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _lifecycle = AppLifecycleListener(
       // 息屏 / 最小化：落盘失败只记日志，不能反过来打断应用生命周期回调。
       onHide: _persistProgressSafe,
-      // 关窗请求必须等落盘完成，但落盘失败也绝不能取消退出。
-      onExitRequested: () async {
-        try {
-          await _persistProgress(force: true);
-        } catch (error) {
-          debugPrint('[player] 退出前进度落盘失败: $error');
-        }
-        return ui.AppExitResponse.exit;
-      },
     );
+    // 关窗落盘由全局退出收尾统一调度（AppShell 注册）：它会先把进度写完，
+    // 再释放播放器，顺序不能颠倒——先释放会让读到的进度变成 0。
+    PlayerShutdown.instance.registerSaver(_saveProgressOnExit);
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     _swipeController = AnimationController(
       vsync: this,
@@ -913,6 +908,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void dispose() {
+    // 页面自己会释放播放器，退出收尾里就不该再认这一路。
+    PlayerShutdown.instance.unregisterSaver(_saveProgressOnExit);
     // 必须最先释放生命周期监听：后续 _player.dispose() 之后若还有
     // onHide 回调进来，_persistProgress 读到已销毁的 player 会抛。
     _lifecycle.dispose();
@@ -1051,6 +1048,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       _videoWidth = width;
       _videoHeight = height;
+    }
+  }
+
+  /// 关窗收尾用的异步落盘：调用方要等它写完再释放播放器，所以不能像
+  /// [_persistProgressSafe] 那样 fire-and-forget。
+  Future<void> _saveProgressOnExit() async {
+    try {
+      await _persistProgress(force: true);
+    } catch (error) {
+      debugPrint('[player] 退出前进度落盘失败: $error');
     }
   }
 

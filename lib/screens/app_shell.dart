@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../player/player_shutdown.dart';
 import '../providers/sync_providers.dart';
+import '../services/diagnostic_log.dart';
 import '../services/update_mirror_probe.dart';
 import '../services/update_prompt.dart';
 import '../theme/app_colors.dart';
@@ -33,14 +36,43 @@ class _AppShellState extends ConsumerState<AppShell> {
   int _index = 0;
   FollowingTab _followingTab = FollowingTab.continueWatching;
 
+  /// 全应用唯一的关窗处理：各页面只登记落盘任务，收尾顺序在这里统一。
+  late final AppLifecycleListener _exitGuard;
+
   @override
   void initState() {
     super.initState();
+    _exitGuard = AppLifecycleListener(onExitRequested: _onExitRequested);
     // 启动默认检查更新：静默模式（失败/已是最新不提示，仅发现新版弹窗）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _startupUpdateCheck();
       _startupAutoSync();
     });
+  }
+
+  @override
+  void dispose() {
+    _exitGuard.dispose();
+    super.dispose();
+  }
+
+  /// 关窗请求：先让各页面落盘，再释放还活着的播放器，最后放行退出。
+  ///
+  /// 释放必须发生在引擎销毁之前——media_kit_video 的 VideoOutput 析构要
+  /// 回调引擎的纹理注册表，晚一步就是退出崩溃（见 [PlayerShutdown]）。
+  Future<ui.AppExitResponse> _onExitRequested() async {
+    final int released = await PlayerShutdown.instance.beforeExit();
+    // 留一条可导出的证据：用户报告退出异常时能直接确认收尾跑没跑、释放了几路。
+    // 这里必须等落盘完成——之后进程就没了，fire-and-forget 会丢。
+    DiagnosticLog.instance.record('app_exit_shutdown', <String, Object>{
+      'players': released,
+    });
+    try {
+      await DiagnosticLog.instance
+          .flush()
+          .timeout(const Duration(milliseconds: 400));
+    } catch (_) {} // 诊断写不进去也不能拖住退出。
+    return ui.AppExitResponse.exit;
   }
 
   /// 启动时按同步方式补一次自动同步（provider 就绪后执行）。
