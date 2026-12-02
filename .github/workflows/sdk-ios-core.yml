@@ -57,7 +57,7 @@ jobs:
           gomobile init
           cd sdk/bindings/mobile
           ./build.sh ios
-          lipo -info ../ios/OpenhongguoCore.xcframework/ios-arm64/OpenhongguoCore.framework/OpenhongguoCore
+          find ../ios/OpenhongguoCore.xcframework -mindepth 1 -maxdepth 2 | sort
 
       - name: Mirror put_ios_only
         if: ${{ inputs.flutter_layout }}
