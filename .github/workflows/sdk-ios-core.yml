@@ -57,7 +57,7 @@ jobs:
           gomobile init
           cd sdk/bindings/mobile
           ./build.sh ios
-          find ../ios/OpenhongguoCore.xcframework -mindepth 1 -maxdepth 2 | sort
+          find ios/OpenhongguoCore.xcframework -mindepth 1 -maxdepth 2 | sort
 
       - name: Mirror put_ios_only
         if: ${{ inputs.flutter_layout }}
@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           xcf=sdk/bindings/flutter/ios/OpenhongguoCore.xcframework
           rm -rf "$xcf"
-          cp -R sdk/bindings/ios/OpenhongguoCore.xcframework sdk/bindings/flutter/ios/
+          cp -R sdk/bindings/mobile/ios/OpenhongguoCore.xcframework sdk/bindings/flutter/ios/
           rm -rf "$xcf"/macos-*
           python3 -I - "$xcf/Info.plist" <<'PY'
           import plistlib, sys
@@ -85,5 +85,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: OpenhongguoCore.xcframework
-          path: ${{ inputs.flutter_layout && 'sdk/bindings/flutter/ios/OpenhongguoCore.xcframework' || 'sdk/bindings/ios/OpenhongguoCore.xcframework' }}
+          path: ${{ inputs.flutter_layout && 'sdk/bindings/flutter/ios/OpenhongguoCore.xcframework' || 'sdk/bindings/mobile/ios/OpenhongguoCore.xcframework' }}
           if-no-files-found: error
