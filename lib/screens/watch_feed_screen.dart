@@ -90,6 +90,13 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   bool _scheduledCurrent = false;
   bool _autoplayAllowed = false;
 
+  /// 全屏播放页压在本页之上。`active` 只反映底部 Tab：播放页是盖在同一个
+  /// Tab 上的路由，此时 `didUpdateWidget` 不会触发，信息流不会自己停。
+  bool _playerOpen = false;
+
+  /// 信息流此刻是否允许出声：Tab 在前台，且没有全屏播放页盖着。
+  bool get _canPlay => widget.active && !_playerOpen;
+
   /// 首屏只有一页时静默补一页；置位后不再自动追加，交给滑到底触发。
   bool _prefetchedExtraPage = false;
 
@@ -151,7 +158,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   }
 
   void _scheduleEnsureCurrent() {
-    if (!widget.active ||
+    if (!_canPlay ||
         !_autoplayAllowed ||
         _feed.isEmpty ||
         _loading ||
@@ -165,7 +172,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
     _scheduledCurrent = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduledCurrent = false;
-      if (!mounted || !widget.active) {
+      if (!mounted || !_canPlay) {
         return;
       }
       unawaited(_ensureCurrent(drama));
@@ -173,7 +180,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   }
 
   Future<void> _ensureCurrent(Drama drama) async {
-    if (!widget.active ||
+    if (!_canPlay ||
         !_autoplayAllowed ||
         _failed.contains(drama.id)) {
       return;
@@ -248,7 +255,7 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   }
 
   Future<void> _preloadNext() async {
-    if (!widget.active || !_autoplayAllowed || _loading) {
+    if (!_canPlay || !_autoplayAllowed || _loading) {
       return;
     }
     final int nextIndex = _index + 1;
@@ -404,7 +411,9 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       if (!rendered) {
         return false;
       }
-      if (autoplay) {
+      // 开流要等一帧再等 250ms，期间用户可能已经点进播放页或切走了 Tab：
+      // 这里重新判一次，被叫停就只开画面不出声。
+      if (autoplay && _canPlay) {
         await media.player.setVolume(_muted ? 0 : 100);
         await media.player.play();
       } else {
@@ -475,12 +484,18 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   }
 
   Future<void> _openFull(Drama drama) async {
+    if (_playerOpen) {
+      return;
+    }
     // 真实 feed 的 Drama.episodes 常为 0；用已解析到的分集数补齐，
     // 否则 openPlayer 会把它当成未开播直接拦截。
     final int count = _current?.episodeCount ?? drama.episodes;
     final Drama target = count > 0 && count != drama.episodes
         ? _withEpisodeCount(drama, count)
         : drama;
+    // 播放页盖住本页期间信息流一律不出声：预览可能还在解析 / 开流，
+    // 只在点按当下 pause 一次挡不住随后完成的自动播放。
+    _playerOpen = true;
     unawaited(_current?.player.pause());
     final bool closedBySleepTimer = await openPlayer(
       context,
@@ -488,10 +503,19 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
       assumePlayable: true,
       environment: widget.environment,
     );
+    _playerOpen = false;
     // 定时关闭退出的不恢复信息流：否则「已停止播放」的提示下面还在出声。
-    if (!closedBySleepTimer && mounted && widget.active) {
-      unawaited(_current?.player.play());
+    if (closedBySleepTimer || !mounted || !widget.active) {
+      return;
     }
+    // 复用正常的恢复路径：已就绪就直接出声并补预加载；预览是在播放页
+    // 打开期间才开完流的（或被回收了），也由它重新拉起。
+    final Drama? current = _currentDrama();
+    if (current == null) {
+      return;
+    }
+    _failed.remove(current.id);
+    unawaited(_ensureCurrent(current));
   }
 
   Drama _withEpisodeCount(Drama drama, int count) {
