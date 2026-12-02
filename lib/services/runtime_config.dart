@@ -1,0 +1,172 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../app_state/project_info.dart';
+
+/// 播放取址通道。
+///
+/// 服务端对播放接口的放行是按通道、按时间窗切换的：某一轮只有 V5 可用，
+/// 下一轮只有 video_tab 可用（2026-12-02 实测）。所以通道不写死在代码里，
+/// 而是由仓库里的 `runtime.json` 远程指定，切通道不用重新发版。
+enum PlaybackChannel {
+  /// 回退链：V5 → video_tab → 旧播放接口。
+  auto(''),
+
+  /// 只用 V5 手机端接口。
+  v5('v5'),
+
+  /// 只用 video_tab 通道。
+  videoTab('video_tab');
+
+  const PlaybackChannel(this.wire);
+
+  /// 传给 SDK `resolvePlayback(channel:)` 的取值。
+  final String wire;
+
+  /// 把配置里的字符串解析成通道；不认识的取值按 [auto] 处理，
+  /// 配置写错时宁可回退，也不要一集都播不了。
+  static PlaybackChannel parse(Object? raw) {
+    if (raw is! String) {
+      return PlaybackChannel.auto;
+    }
+    switch (raw.trim().toLowerCase()) {
+      case 'v5':
+        return PlaybackChannel.v5;
+      case 'video_tab':
+      case 'videotab':
+      case 'tab':
+        return PlaybackChannel.videoTab;
+      default:
+        return PlaybackChannel.auto;
+    }
+  }
+}
+
+/// 远程运行时配置（`runtime.json`）。
+///
+/// 只放"改一行就能让线上行为变一下"的开关，目前只有播放取址通道。
+/// 取配置失败或过期时沿用上一次缓存，没有缓存就是默认回退链——任何情况下
+/// 都不能因为配置拿不到而影响启动。
+///
+/// ```json
+/// {"playback": {"channel": "video_tab"}}
+/// ```
+class RuntimeConfig {
+  const RuntimeConfig._();
+
+  /// 配置候选地址，与 `updates.json` 同一套镜像链：xget 直连最快，
+  /// jsDelivr 双节点兜底，最后才是 GitHub raw 官方地址。
+  static List<String> urls({required String owner, required String repo}) {
+    return <String>[
+      'https://xget.xi-xu.me/gh/$owner/$repo/raw/master/runtime.json',
+      'https://cdn.jsdelivr.net/gh/$owner/$repo@master/runtime.json',
+      'https://fastly.jsdelivr.net/gh/$owner/$repo@master/runtime.json',
+      'https://raw.githubusercontent.com/$owner/$repo/master/runtime.json',
+    ];
+  }
+
+  /// 当前生效的取址通道。UI 与仓库层直接读这个 notifier。
+  static final ValueNotifier<PlaybackChannel> playbackChannel =
+      ValueNotifier<PlaybackChannel>(PlaybackChannel.auto);
+
+  static const String _channelKey = 'runtime.playbackChannel.v1';
+  static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v1';
+  static const Duration _ttl = Duration(hours: 6);
+  static const Duration _timeout = Duration(seconds: 8);
+
+  /// 拉一次配置并应用。
+  ///
+  /// 先应用缓存（离线也有值），缓存未过期且不是强制刷新就直接返回；
+  /// 否则按 [urls] 顺序尝试，第一个解析成功的地址生效。
+  /// [fetch] 与 [now] 只为测试注入。
+  static Future<void> load({
+    bool force = false,
+    Future<String?> Function(Uri uri)? fetch,
+    DateTime Function()? now,
+  }) async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final DateTime current = (now ?? DateTime.now)();
+    final String? cached = prefs.getString(_channelKey);
+    if (cached != null) {
+      _apply(PlaybackChannel.parse(cached));
+    }
+    final int fetchedAt = prefs.getInt(_fetchedAtKey) ?? 0;
+    final bool fresh = current.millisecondsSinceEpoch - fetchedAt <
+        _ttl.inMilliseconds;
+    if (!force && cached != null && fresh) {
+      return;
+    }
+    final Future<String?> Function(Uri uri) request = fetch ?? _httpGet;
+    for (final String url in urls(
+      owner: projectRepoOwner,
+      repo: projectRepoName,
+    )) {
+      try {
+        final String? body = await request(Uri.parse(url));
+        final String? raw = _channelValue(body);
+        if (raw == null) {
+          continue;
+        }
+        _apply(PlaybackChannel.parse(raw));
+        await prefs.setString(_channelKey, raw);
+        await prefs.setInt(_fetchedAtKey, current.millisecondsSinceEpoch);
+        return;
+      } catch (error) {
+        debugPrint('runtime.json 读取失败 $url: $error');
+      }
+    }
+  }
+
+  /// 从配置正文里取出 `playback.channel`；结构不对返回 null。
+  static String? _channelValue(String? body) {
+    if (body == null || body.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final Object? decoded = jsonDecode(body);
+      if (decoded is! Map) {
+        return null;
+      }
+      final Object? playback = decoded['playback'];
+      if (playback is! Map) {
+        return null;
+      }
+      final Object? channel = playback['channel'];
+      return channel is String ? channel : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _apply(PlaybackChannel channel) {
+    if (playbackChannel.value != channel) {
+      playbackChannel.value = channel;
+    }
+  }
+
+  static Future<String?> _httpGet(Uri uri) async {
+    final HttpClient client = HttpClient()..connectionTimeout = _timeout;
+    try {
+      final HttpClientRequest request =
+          await client.getUrl(uri).timeout(_timeout);
+      final HttpClientResponse response =
+          await request.close().timeout(_timeout);
+      if (response.statusCode != HttpStatus.ok) {
+        return null;
+      }
+      return await response.transform(utf8.decoder).join().timeout(_timeout);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 测试用：把通道恢复成默认值并清掉内存状态。
+  @visibleForTesting
+  static void resetForTest() {
+    playbackChannel.value = PlaybackChannel.auto;
+  }
+}

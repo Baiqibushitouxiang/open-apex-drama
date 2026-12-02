@@ -8,6 +8,7 @@ import 'package:apexduanju/data/remote/openhongguo_service.dart';
 import 'package:apexduanju/models/drama.dart';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/models/series_detail.dart';
+import 'package:apexduanju/services/runtime_config.dart';
 
 /// 可编程的 SDK 客户端替身：只实现仓库会调到的方法，并统计调用次数。
 class _FakeClient implements OpenhongguoClient {
@@ -21,6 +22,7 @@ class _FakeClient implements OpenhongguoClient {
   bool episodesEmpty = false;
   int resolveCalls = 0;
   final List<String> resolveIds = <String>[];
+  final List<String> resolveChannels = <String>[];
 
   final List<Future<Series> Function()> seriesSteps =
       <Future<Series> Function()>[];
@@ -34,9 +36,10 @@ class _FakeClient implements OpenhongguoClient {
 
 
   @override
-  Future<PlaybackResult> resolvePlayback(String episodeId) {
+  Future<PlaybackResult> resolvePlayback(String episodeId, {String channel = ''}) {
     resolveCalls++;
     resolveIds.add(episodeId);
+    resolveChannels.add(channel);
     final Future<PlaybackResult> Function() step =
         resolveSteps[(resolveCalls - 1).clamp(0, resolveSteps.length - 1)];
     return step();
@@ -202,6 +205,19 @@ void main() {
   });
 
   int nowSeconds() => now.millisecondsSinceEpoch ~/ 1000;
+
+  test('取址通道按运行时配置传给 SDK', () async {
+    client.resolveSteps.add(() => _ok('a'));
+    final SdkPlaybackRepository r = SdkPlaybackRepository(
+      service: _FakeService(client),
+      now: () => now,
+      resolveBackoff: _noBackoff,
+      playbackChannel: () => PlaybackChannel.videoTab,
+    );
+    await r.resolve('ep1');
+
+    expect(client.resolveChannels, <String>['video_tab']);
+  });
 
   group('播放解析缓存', () {
     test('同一集重复解析只请求一次', () async {

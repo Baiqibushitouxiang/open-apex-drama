@@ -9,6 +9,7 @@ import '../../models/drama.dart';
 import '../../models/playback.dart';
 import '../../models/search_results.dart';
 import '../../models/series_detail.dart';
+import '../../services/runtime_config.dart';
 import '../mappers.dart';
 import '../rank_mapper.dart';
 import '../recommend_rotation.dart';
@@ -611,9 +612,13 @@ class SdkPlaybackRepository implements PlaybackRepository {
     DateTime Function()? now,
     List<Duration>? resolveBackoff,
     DeviceRotation? rotation,
+    PlaybackChannel Function()? playbackChannel,
   })  : _service = service ?? OpenhongguoService.instance,
         _now = now ?? DateTime.now,
         _backoff = resolveBackoff ?? _resolveBackoff,
+        // 取址通道由 runtime.json 远程控制，见 [RuntimeConfig]。
+        _playbackChannel = playbackChannel ??
+            (() => RuntimeConfig.playbackChannel.value),
         // 注入自定义 service 的测试请一并注入 rotation：默认那个绑在真实单例上。
         _rotation = rotation ?? OpenhongguoService.rotation();
 
@@ -621,6 +626,7 @@ class SdkPlaybackRepository implements PlaybackRepository {
   final DateTime Function() _now;
   final List<Duration> _backoff;
   final DeviceRotation _rotation;
+  final PlaybackChannel Function() _playbackChannel;
   final Map<String, PlaybackBundle> _cache = <String, PlaybackBundle>{};
 
   /// 缓存条目上限：长时间追剧不会无限增长，超了淘汰最早写入的那条。
@@ -809,7 +815,10 @@ class SdkPlaybackRepository implements PlaybackRepository {
       final PlaybackBundle? recovered = await _rotation.rotate<PlaybackBundle>(
         (OpenhongguoClient client) async {
           final PlaybackBundle bundle =
-              bundleFrom(await client.resolvePlayback(episodeId));
+              bundleFrom(await client.resolvePlayback(
+                episodeId,
+                channel: _playbackChannel().wire,
+              ));
           if (!bundle.hasPlayableStream || !_isUsable(bundle)) {
             return null;
           }
@@ -839,8 +848,10 @@ class SdkPlaybackRepository implements PlaybackRepository {
       try {
         final PlaybackBundle bundle = await _guard<PlaybackBundle>(
           (OpenhongguoClient client) async {
-            final PlaybackResult result =
-                await client.resolvePlayback(episodeId);
+            final PlaybackResult result = await client.resolvePlayback(
+              episodeId,
+              channel: _playbackChannel().wire,
+            );
             return bundleFrom(result);
           },
         );
