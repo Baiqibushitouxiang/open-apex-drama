@@ -4,6 +4,8 @@ import 'package:openhongguo/openhongguo.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/runtime_config.dart';
+
 /// 水果端 SDK 客户端单例。
 ///
 /// 首次访问时创建匿名设备（默认机型小米 14），设备档案由 SDK 持久化，
@@ -57,10 +59,16 @@ class OpenhongguoService {
     final Directory? selected = await _rememberedProfile();
     // 0.2.1 起播放请求带真实 argus/ladon 签名，设备不再被整批判空，
     // 换设备次数回到 SDK 默认的 2 次，只作为偶发坏设备的兜底。
+    // 签名服务由 runtime.json 远程配置（signer.url）：配置了就交给它签，
+    // 没配置就沿用 SDK 内置签名。
+    final String signer = RuntimeConfig.signerUrl.value.trim();
+    final String token = RuntimeConfig.signerToken.value.trim();
     final OpenhongguoClient client = await OpenhongguoClient.create(
       ClientOptions(
         deviceResets: 2,
         profilePath: selected == null ? null : profileFile(selected).path,
+        signerUrl: signer.isEmpty ? null : signer,
+        signerToken: token.isEmpty ? null : token,
       ),
     );
     _client = client;

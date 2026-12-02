@@ -5,9 +5,8 @@
 
 ```json
 {
-  "playback": {
-    "channel": ""
-  }
+  "playback": { "channel": "" },
+  "signer": { "url": "", "token": "" }
 }
 ```
 
@@ -32,6 +31,24 @@
 同一天的抓包还看到：官方客户端自己打 V5 也是 200 空体，它靠 `reading.snssdk.com`
 上的旧接口 `/novel/player/video_model/v1/` 拿到模型。所以旧接口单列成 `legacy` 通道，
 主机与请求体都按官方的形状发。通道既然会来回切，就不该写死在客户端里。
+
+## signer：签名服务
+
+`signer.url` 填 openhongguo-signer 的地址（例如 `http://192.168.1.10:19830`）后，
+所有带签名的请求改由签名服务出签名，SDK 内置签名不再使用。
+
+为什么需要它：2026-12-02 抓包验证，服务端只认签名服务（真 libmetasec）产出的
+`x-medusa`——把 `x-gorgon`/`x-argus`/`x-ladon` 全去掉仍能取到 15980 字节模型，
+去掉 `x-medusa` 立刻 0 字节；而 SDK 内置的那档 medusa 已经被判空。
+
+本机一条命令就能起签名服务（需要 Docker）：
+
+```sh
+docker run -d --name openhongguo-signer -p 19830:19830 beilunyang/openhongguo-signer:latest
+```
+
+`signer.token` 只在服务端设置了 `SIGNER_TOKEN` 时填写。留空即沿用内置签名。
+签名服务在客户端创建时读一次，改完配置需要重启应用。
 
 ## 读取方式
 

@@ -1,5 +1,9 @@
 {
   "playback": {
     "channel": "v5"
+  },
+  "signer": {
+    "url": "",
+    "token": ""
   }
 }
