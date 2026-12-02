@@ -209,15 +209,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // The mini player must go before the engine: its window procedure forwards
-  // messages to engine_.ProcessExternalWindowMessage, so destroying the engine
-  // first leaves that pointer dangling while DestroyWindow dispatches messages
-  // (a 0xc0000005 a few seconds after the window closes).
-  mini_player_.reset();
   caption_pin_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
+  mini_player_.reset();
 
   Win32Window::OnDestroy();
 }
@@ -243,10 +239,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (caption_pin_) InvalidateRect(caption_pin_, nullptr, FALSE);
       break;
     case WM_FONTCHANGE:
-      // Font changes can still arrive after the engine is gone; guard the call.
-      if (flutter_controller_) {
-        flutter_controller_->engine()->ReloadSystemFonts();
-      }
+      flutter_controller_->engine()->ReloadSystemFonts();
       break;
   }
 

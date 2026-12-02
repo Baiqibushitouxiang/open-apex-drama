@@ -5,7 +5,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../services/diagnostic_log.dart';
-import 'player_shutdown.dart';
 import 'video_output.dart';
 
 /// 播放入口：正常播放页，或「看剧」推荐流。
@@ -269,9 +268,6 @@ class PlayerEnvironment {
       );
     }
     final Player player = Player();
-    // 登记给关窗收尾：引擎退出前要主动释放，否则视频输出的纹理注销会
-    // 撞上已经拆掉的纹理注册表。见 [PlayerShutdown]。
-    PlayerShutdown.instance.track(player);
     try {
       final VideoController controller = VideoController(
         player,
@@ -285,7 +281,6 @@ class PlayerEnvironment {
     } catch (_) {
       // 建不出视频输出时把刚建的播放器放掉：异常抛出后调用方拿不到它，
       // 不清理就泄漏一个原生播放器（与提取前两处调用方的兜底一致）。
-      PlayerShutdown.instance.untrack(player);
       try {
         unawaited(player.dispose());
       } catch (_) {}

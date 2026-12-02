@@ -417,8 +417,8 @@ packages:
     dependency: "direct main"
     description:
       path: "bindings/flutter"
-      ref: df01210
-      resolved-ref: df01210aed72d8a803e0eef541bfc8cb131de716
+      ref: "28898ae"
+      resolved-ref: "28898aef31a119d1f169824471b658a8201593aa"
       url: "https://github.com/Sxuan-Coder/openhongguo.git"
     source: git
     version: "0.4.1"
