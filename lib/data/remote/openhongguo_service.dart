@@ -59,6 +59,9 @@ class OpenhongguoService {
     final Directory? selected = await _rememberedProfile();
     // 0.2.1 起播放请求带真实 argus/ladon 签名，设备不再被整批判空，
     // 换设备次数回到 SDK 默认的 2 次，只作为偶发坏设备的兜底。
+    // 等配置就绪再建客户端：客户端一旦建好就不会再读配置，这里等错了
+    // 会导致整个会话都走内置签名（新装用户首次启动最容易踩）。
+    await RuntimeConfig.ready();
     // 签名服务由 runtime.json 远程配置（signer.url）：配置了就交给它签，
     // 没配置就沿用 SDK 内置签名。
     final String signer = RuntimeConfig.signerUrl.value.trim();
@@ -73,6 +76,15 @@ class OpenhongguoService {
     );
     _client = client;
     return client;
+  }
+
+  /// 释放当前客户端，下次用到时按最新配置重建（设置页刷新配置后调用）。
+  static Future<void> resetClient() async {
+    final OpenhongguoClient? previous = instance._client;
+    instance._client = null;
+    if (previous != null) {
+      await previous.release();
+    }
   }
 
   /// 读取上次被轮换接管的那份档案；文件已经不在时退回 SDK 默认档案。

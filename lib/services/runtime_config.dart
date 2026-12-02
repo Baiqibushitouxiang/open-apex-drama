@@ -88,10 +88,10 @@ class RuntimeConfig {
   /// 签名服务的 token；服务端没开 SIGNER_TOKEN 时留空。
   static final ValueNotifier<String> signerToken = ValueNotifier<String>('');
 
-  static const String _channelKey = 'runtime.playbackChannel.v1';
-  static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v1';
-  static const String _signerUrlKey = 'runtime.signerUrl.v1';
-  static const String _signerTokenKey = 'runtime.signerToken.v1';
+  static const String _channelKey = 'runtime.playbackChannel.v2';
+  static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v2';
+  static const String _signerUrlKey = 'runtime.signerUrl.v2';
+  static const String _signerTokenKey = 'runtime.signerToken.v2';
   static const Duration _ttl = Duration(hours: 6);
   static const Duration _timeout = Duration(seconds: 8);
 
@@ -100,6 +100,58 @@ class RuntimeConfig {
   /// 先应用缓存（离线也有值），缓存未过期且不是强制刷新就直接返回；
   /// 否则按 [urls] 顺序尝试，第一个解析成功的地址生效。
   /// [fetch] 与 [now] 只为测试注入。
+  /// 只把磁盘缓存里的配置应用上，不发任何请求。启动时在 runApp 之前等待它，
+  /// 保证 SDK 客户端创建时已经拿到签名服务地址（否则整个会话都走内置签名）。
+  static Future<void> applyCached() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final String? cached = prefs.getString(_channelKey);
+    if (cached != null) {
+      _apply(PlaybackChannel.parse(cached));
+    }
+    final String? url = prefs.getString(_signerUrlKey);
+    if (url != null) {
+      signerUrl.value = url;
+    }
+    final String? token = prefs.getString(_signerTokenKey);
+    if (token != null) {
+      signerToken.value = token;
+    }
+    _cacheApplied = true;
+  }
+
+  static bool _cacheApplied = false;
+
+  /// SDK 客户端创建前等待配置就绪：已有缓存直接返回；没有缓存时最多等
+  /// [timeout] 去拉一次配置（新装用户的首次启动走这条，避免整场用内置签名）。
+  static Future<void> ready({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    if (!_cacheApplied) {
+      await applyCached();
+    }
+    if (signerUrl.value.isNotEmpty) {
+      return;
+    }
+    try {
+      await load().timeout(timeout);
+    } catch (_) {
+      // 超时或失败都不阻塞启动：没有签名服务时按内置签名走。
+    }
+  }
+
+  /// 清掉缓存并立刻重新拉取；用于设置页的「刷新运行时配置」。
+  static Future<void> refreshNow() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_channelKey);
+    await prefs.remove(_fetchedAtKey);
+    await prefs.remove(_signerUrlKey);
+    await prefs.remove(_signerTokenKey);
+    signerUrl.value = '';
+    signerToken.value = '';
+    playbackChannel.value = PlaybackChannel.auto;
+    await load(force: true);
+  }
+
   static Future<void> load({
     bool force = false,
     Future<String?> Function(Uri uri)? fetch,
@@ -107,16 +159,10 @@ class RuntimeConfig {
   }) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final DateTime current = (now ?? DateTime.now)();
+    if (!_cacheApplied) {
+      await applyCached();
+    }
     final String? cached = prefs.getString(_channelKey);
-    if (cached != null) {
-      _apply(PlaybackChannel.parse(cached));
-    }
-    if (prefs.getString(_signerUrlKey) != null) {
-      signerUrl.value = prefs.getString(_signerUrlKey)!;
-    }
-    if (prefs.getString(_signerTokenKey) != null) {
-      signerToken.value = prefs.getString(_signerTokenKey)!;
-    }
     final int fetchedAt = prefs.getInt(_fetchedAtKey) ?? 0;
     final bool fresh = current.millisecondsSinceEpoch - fetchedAt <
         _ttl.inMilliseconds;
@@ -224,5 +270,6 @@ class RuntimeConfig {
     playbackChannel.value = PlaybackChannel.auto;
     signerUrl.value = '';
     signerToken.value = '';
+    _cacheApplied = false;
   }
 }
