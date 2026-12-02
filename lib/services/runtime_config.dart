@@ -79,8 +79,19 @@ class RuntimeConfig {
   static final ValueNotifier<PlaybackChannel> playbackChannel =
       ValueNotifier<PlaybackChannel>(PlaybackChannel.auto);
 
+  /// openhongguo-signer 签名服务的地址；为空时用 SDK 内置签名。
+  ///
+  /// 2026-12-02 抓包验证：服务端只认签名服务（真 libmetasec）产出的 x-medusa，
+  /// 内置签名那档会被判空。跑一个签名服务、把地址填进 runtime.json 即可恢复。
+  static final ValueNotifier<String> signerUrl = ValueNotifier<String>('');
+
+  /// 签名服务的 token；服务端没开 SIGNER_TOKEN 时留空。
+  static final ValueNotifier<String> signerToken = ValueNotifier<String>('');
+
   static const String _channelKey = 'runtime.playbackChannel.v1';
   static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v1';
+  static const String _signerUrlKey = 'runtime.signerUrl.v1';
+  static const String _signerTokenKey = 'runtime.signerToken.v1';
   static const Duration _ttl = Duration(hours: 6);
   static const Duration _timeout = Duration(seconds: 8);
 
@@ -100,6 +111,12 @@ class RuntimeConfig {
     if (cached != null) {
       _apply(PlaybackChannel.parse(cached));
     }
+    if (prefs.getString(_signerUrlKey) != null) {
+      signerUrl.value = prefs.getString(_signerUrlKey)!;
+    }
+    if (prefs.getString(_signerTokenKey) != null) {
+      signerToken.value = prefs.getString(_signerTokenKey)!;
+    }
     final int fetchedAt = prefs.getInt(_fetchedAtKey) ?? 0;
     final bool fresh = current.millisecondsSinceEpoch - fetchedAt <
         _ttl.inMilliseconds;
@@ -114,16 +131,47 @@ class RuntimeConfig {
       try {
         final String? body = await request(Uri.parse(url));
         final String? raw = _channelValue(body);
-        if (raw == null) {
+        final String? signer = _signerField(body, 'url');
+        if (raw == null && signer == null) {
           continue;
         }
-        _apply(PlaybackChannel.parse(raw));
-        await prefs.setString(_channelKey, raw);
+        if (raw != null) {
+          _apply(PlaybackChannel.parse(raw));
+          await prefs.setString(_channelKey, raw);
+        }
+        if (signer != null) {
+          signerUrl.value = signer.trim();
+          await prefs.setString(_signerUrlKey, signerUrl.value);
+          final String token = (_signerField(body, 'token') ?? '').trim();
+          signerToken.value = token;
+          await prefs.setString(_signerTokenKey, token);
+        }
         await prefs.setInt(_fetchedAtKey, current.millisecondsSinceEpoch);
         return;
       } catch (error) {
         debugPrint('runtime.json 读取失败 $url: $error');
       }
+    }
+  }
+
+  /// 从配置正文里取出 `signer.<field>`；结构不对返回 null。
+  static String? _signerField(String? body, String field) {
+    if (body == null || body.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final Object? decoded = jsonDecode(body);
+      if (decoded is! Map) {
+        return null;
+      }
+      final Object? signer = decoded['signer'];
+      if (signer is! Map) {
+        return null;
+      }
+      final Object? value = signer[field];
+      return value is String ? value : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -174,5 +222,7 @@ class RuntimeConfig {
   @visibleForTesting
   static void resetForTest() {
     playbackChannel.value = PlaybackChannel.auto;
+    signerUrl.value = '';
+    signerToken.value = '';
   }
 }

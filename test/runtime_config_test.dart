@@ -79,6 +79,31 @@ void main() {
     expect(RuntimeConfig.playbackChannel.value, PlaybackChannel.videoTab);
   });
 
+  test('签名服务地址与 token 一起读入并缓存', () async {
+    await RuntimeConfig.load(
+      now: () => base,
+      fetch: (Uri uri) async =>
+          '{"signer":{"url":"http://127.0.0.1:19830","token":"t1"}}',
+    );
+
+    expect(RuntimeConfig.signerUrl.value, 'http://127.0.0.1:19830');
+    expect(RuntimeConfig.signerToken.value, 't1');
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('runtime.signerUrl.v1'), 'http://127.0.0.1:19830');
+    expect(prefs.getString('runtime.signerToken.v1'), 't1');
+  });
+
+  test('缓存里的签名服务地址在启动时生效', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'runtime.signerUrl.v1': 'http://10.0.0.2:19830',
+      'runtime.signerToken.v1': '',
+      fetchedAtKey: base.millisecondsSinceEpoch,
+    });
+    await RuntimeConfig.load(now: () => base, fetch: (_) async => null);
+
+    expect(RuntimeConfig.signerUrl.value, 'http://10.0.0.2:19830');
+  });
+
   test('配置结构不对时保持默认回退链', () async {
     await RuntimeConfig.load(
       now: () => base,
