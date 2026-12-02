@@ -277,6 +277,75 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'records fallback rebuild failure after the old probe is cleared',
+    (WidgetTester tester) async {
+      // 硬解失败 → 释放旧探针 → 重建失败：此时新探针还没挂上，失败必须直接
+      // 交给诊断服务，否则报告里完全看不到这次回退失败。
+      final _MemoryLog memory = _MemoryLog(clock.now);
+      int createdCount = 0;
+      final PlayerEnvironment env = PlayerEnvironment(
+        now: clock.now,
+        diagnostics: memory,
+        platformPlayerFactory: () {
+          createdCount++;
+          if (createdCount > 1) {
+            throw StateError('MediaCodec unavailable on rebuild');
+          }
+          final _DiagnosticFake player = _DiagnosticFake();
+          created.add(player);
+          return player;
+        },
+      );
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            catalogRepositoryProvider.overrideWithValue(
+              MockCatalogRepository(),
+            ),
+            playbackRepositoryProvider.overrideWithValue(
+              MockPlaybackRepository(),
+            ),
+            rankRepositoryProvider.overrideWithValue(MockRankRepository()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: PlayerScreen(drama: mockHero, environment: env),
+          ),
+        ),
+      );
+      for (int i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      await tester.pumpAndSettle();
+      expect(createdCount, 1);
+
+      created.single.emitLog(
+        'error',
+        'hevc_mediacodec: MediaCodec 0x0 failed to start',
+      );
+      await tester.pump();
+      // Stream cancellation can complete on the real microtask queue.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+
+      expect(createdCount, 2);
+      expect(memory.has('player_open_failure'), isTrue);
+      expect(
+        memory.fieldsOf('player_open_failure')!['failure'],
+        PlayerOpenFailure.exception,
+      );
+      expect(find.text('播放器初始化失败'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('player screen records lifecycle events', (
     WidgetTester tester,
   ) async {

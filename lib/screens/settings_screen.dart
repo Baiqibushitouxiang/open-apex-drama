@@ -202,7 +202,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         } else if (shared == true) {
           _snack('已交给系统分享');
         }
-        // null：用户在分享面板点了取消，不当失败、不提示。
+        // null：用户取消，或插件回报「不可用」——结果无法确认，
+        // 既不当失败也不声称成功，不提示。
       }
     } catch (_) {
       // 报告读取 / 剪贴板 / 分享失败都不抛到界面，提示稍后重试。
@@ -212,8 +213,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// 以 UTF-8 .txt 调起系统分享。true = 已交出，false = 通道不可用 /
-  /// 调起失败，null = 用户取消。
+  /// 以 UTF-8 .txt 调起系统分享。true = 已交出，false = 插件抛错（调起失败），
+  /// null = 用户取消或结果无法确认（插件回报 unavailable）。
   Future<bool?> _shareDiagnosticText(String text) async {
     // iPad / macOS 的分享弹层需要锚点；对话框已关闭，用设置行的位置。
     final RenderBox? anchor =
@@ -248,8 +249,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
       return switch (result.status) {
         ShareResultStatus.success => true,
-        ShareResultStatus.dismissed => null,
-        ShareResultStatus.unavailable => false,
+        // dismissed / unavailable 都拿不到确定的分享结果：用户可能已取消，
+        // 也可能插件没实现到能报告结果（如 Windows），一律不提示。
+        ShareResultStatus.dismissed || ShareResultStatus.unavailable => null,
       };
     } catch (_) {
       return false;

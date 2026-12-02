@@ -282,6 +282,31 @@ void main() {
     expect(clipboardWrites, isEmpty, reason: '失败时不能偷偷写剪贴板');
   });
 
+  testWidgets('unavailable share result is neither success nor error', (
+    WidgetTester tester,
+  ) async {
+    // Windows 等平台的插件不报告结果，通道返回 unavailable；插件把 null
+    // 返回值也映射成同一个结果。此时不能声称已分享，也不能报失败。
+    _messenger.setMockMethodCallHandler(const MethodChannel(_shareChannel), (
+      MethodCall call,
+    ) async {
+      shareCalls.add(call);
+      return 'dev.fluttercommunity.plus/share/unavailable';
+    });
+    await pumpSettings(tester);
+    await openExportDialog(tester);
+
+    await tapShareAndSettle(tester);
+
+    expect(shareCalls.single.method, 'share');
+    expect(tester.takeException(), isNull);
+    expect(find.text('已交给系统分享'), findsNothing);
+    expect(find.textContaining('无法调起'), findsNothing);
+    expect(find.textContaining('失败'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(clipboardWrites, isEmpty, reason: '结果不可知时不能偷偷写剪贴板');
+  });
+
   testWidgets('report failure suggests retrying', (WidgetTester tester) async {
     await pumpSettings(
       tester,

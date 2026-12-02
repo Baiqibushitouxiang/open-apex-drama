@@ -872,9 +872,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
     } catch (_) {
       _decodeFallbackInFlight = false;
-      _probe?.note('player_open_failure', <String, Object>{
-        'failure': PlayerOpenFailure.exception,
-      });
+      // 旧探针已在重建前释放；若失败发生在 _buildPlayer() 里，新探针还没挂上，
+      // 这时直接走诊断服务，否则这次失败在报告里完全消失。
+      final PlayerProbe? probe = _probe;
+      if (probe != null) {
+        probe.note('player_open_failure', <String, Object>{
+          'failure': PlayerOpenFailure.exception,
+        });
+      } else {
+        widget.environment.diagnosticSink?.record(
+          'player_open_failure',
+          <String, Object>{'failure': PlayerOpenFailure.exception},
+        );
+      }
       if (mounted) {
         setState(() {
           _loading = false;
