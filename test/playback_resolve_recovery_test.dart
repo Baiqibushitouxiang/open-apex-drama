@@ -20,7 +20,7 @@ class _StubClient implements OpenhongguoClient {
   bool released = false;
 
   @override
-  Future<PlaybackResult> resolvePlayback(String episodeId) {
+  Future<PlaybackResult> resolvePlayback(String episodeId, {String channel = ''}) {
     final int index = resolveCalls.clamp(0, _steps.length - 1);
     resolveCalls++;
     return _steps[index]();

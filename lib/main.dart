@@ -16,6 +16,7 @@ import 'app_state/profile.dart';
 import 'dev/perf_probe.dart';
 import 'providers/data_providers.dart';
 import 'services/diagnostic_log.dart';
+import 'services/runtime_config.dart';
 
 /// 编译期数据源开关：`--dart-define=USE_MOCK=true` 时启动即用 Mock 数据
 /// （桌面开发等场景）；缺省仍为 SDK 直连，Android 行为不变。
@@ -68,6 +69,8 @@ Future<void> main() async {
   await loadPlaybackPrefs();
   await loadDanmakuPrefs();
   await loadFeedPrefs();
+  // 远程运行时配置（取址通道）走网络，不阻塞启动：拿不到就沿用缓存/默认回退链。
+  unawaited(RuntimeConfig.load());
   runApp(
     ProviderScope(
       overrides: [
