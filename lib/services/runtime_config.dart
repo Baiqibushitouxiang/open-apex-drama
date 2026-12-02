@@ -20,7 +20,10 @@ enum PlaybackChannel {
   v5('v5'),
 
   /// 只用 video_tab 通道。
-  videoTab('video_tab');
+  videoTab('video_tab'),
+
+  /// 只用旧播放接口（reading.snssdk.com，官方客户端 2026-12-02 实际在用的通道）。
+  legacy('legacy');
 
   const PlaybackChannel(this.wire);
 
@@ -40,6 +43,9 @@ enum PlaybackChannel {
       case 'videotab':
       case 'tab':
         return PlaybackChannel.videoTab;
+      case 'legacy':
+      case 'video_model':
+        return PlaybackChannel.legacy;
       default:
         return PlaybackChannel.auto;
     }
