@@ -58,7 +58,7 @@ echo "==> Runner 架构：$ARCHS"
 case "$ARCHS" in
   *x86_64*arm64* | *arm64*x86_64*) ;;
   *)
-    echo "错误：Runner 不是 universal（当前 $ARCHS），检查 ONLY_ACTIVE_ARCH / ARCHS" >&2
+    echo "错误：Runner 不是 universal（当前 ${ARCHS}），检查 ONLY_ACTIVE_ARCH / ARCHS" >&2
     exit 1
     ;;
 esac

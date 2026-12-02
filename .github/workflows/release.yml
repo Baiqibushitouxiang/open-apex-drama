@@ -193,8 +193,12 @@ jobs:
       - run: flutter pub get
 
       # 先单独编出 universal 静态库，出问题时这一步的日志比整包构建清楚。
+      # 显式校验产物：脚本万一提前退出（如 macOS 自带 bash 3.2 的变量解析差异），
+      # 不能让它「成功」着把缺库的状态交给下一步。
       - name: Build Go SDK static library
-        run: ./tool/build_macos_sdk.sh
+        run: |
+          ./tool/build_macos_sdk.sh
+          test -f macos/Frameworks/libopenhongguo.a
 
       - name: Build and package
         run: SKIP_SDK=1 ./tool/package_macos.sh
