@@ -18,11 +18,14 @@ void main() {
     expect(PlaybackChannel.parse('video_tab'), PlaybackChannel.videoTab);
     expect(PlaybackChannel.parse(' VideoTab '), PlaybackChannel.videoTab);
     expect(PlaybackChannel.parse('tab'), PlaybackChannel.videoTab);
+    expect(PlaybackChannel.parse('legacy'), PlaybackChannel.legacy);
+    expect(PlaybackChannel.parse('video_model'), PlaybackChannel.legacy);
     expect(PlaybackChannel.parse('v7'), PlaybackChannel.auto);
     expect(PlaybackChannel.parse(null), PlaybackChannel.auto);
     expect(PlaybackChannel.auto.wire, '');
     expect(PlaybackChannel.v5.wire, 'v5');
     expect(PlaybackChannel.videoTab.wire, 'video_tab');
+    expect(PlaybackChannel.legacy.wire, 'legacy');
   });
 
   test('第一个镜像失败时换下一个，成功后写缓存', () async {
