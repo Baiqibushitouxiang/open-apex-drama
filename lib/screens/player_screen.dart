@@ -125,6 +125,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   // 因此构建失败时降级为「仅 UI」而不是崩溃。
   Player? _player;
   VideoController? _controller;
+
+  /// 当前主播放器的诊断探针（未启用诊断时为 null）。
+  PlayerProbe? _probe;
+
+  /// 桌面端下一集预加载播放器的诊断探针，随预加载播放器一起释放。
+  PlayerProbe? _preloadProbe;
+
   StreamSubscription<bool>? _completedSub;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<bool>? _playingSub;
@@ -794,10 +801,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _buildPlayer() {
     final PlayerBundle bundle = widget.environment.createPlayer(
       videoOutputConfiguration(_outputMode),
+      entry: PlayerEntry.playerScreen,
+      role: PlayerRole.main,
+      outputMode: _outputMode,
     );
     final Player player = bundle.player;
     _player = player;
     _controller = bundle.controller;
+    _probe = bundle.probe;
     _listenCompleted(player);
     _observeProgress(player);
     _listenPlayerLog(player);
@@ -830,6 +841,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     _decodeFallbackInFlight = true;
+    _probe?.note('player_decode_fallback', <String, Object>{
+      'to_mode': VideoOutputMode.texture,
+    });
     unawaited(_rebuildWithSoftwareDecode());
   }
 
@@ -847,6 +861,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     try {
       await _completedSub?.cancel();
       _completedSub = null;
+      _releaseProbe();
       try {
         await player.dispose();
       } catch (_) {
@@ -867,6 +882,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
     } catch (_) {
       _decodeFallbackInFlight = false;
+      // 旧探针已在重建前释放；若失败发生在 _buildPlayer() 里，新探针还没挂上，
+      // 这时直接走诊断服务，否则这次失败在报告里完全消失。
+      final PlayerProbe? probe = _probe;
+      if (probe != null) {
+        probe.note('player_open_failure', <String, Object>{
+          'failure': PlayerOpenFailure.exception,
+        });
+      } else {
+        widget.environment.diagnosticSink?.record(
+          'player_open_failure',
+          <String, Object>{'failure': PlayerOpenFailure.exception},
+        );
+      }
       if (mounted) {
         setState(() {
           _loading = false;
@@ -874,6 +902,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         });
       }
     }
+  }
+
+  /// 释放主播放器的诊断探针：重建 / 切档 / 退页时调用，先于播放器销毁，
+  /// 让日志的时间线停在真实释放点上。
+  void _releaseProbe() {
+    _probe?.release();
+    _probe = null;
   }
 
   @override
@@ -925,6 +960,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _videoParamsSub?.cancel();
     _danmakuPlaying.dispose();
     _danmakuClock.dispose();
+    // 探针先于播放器释放：日志的时间线停在真正释放的这一路。
+    _probe?.release();
+    _probe = null;
     // 先同步发出停止命令（立即静音），再销毁；media_kit 的 dispose 是
     // 异步释放 native 资源，直接 dispose 偶尔会残留音频线程出声。
     try {
@@ -1146,6 +1184,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 这里只负责在仍然失败时给出明确原因，而不是黑屏。
       if (bundle.allUndecodable) {
         if (mounted) {
+          _probe?.note('player_open_failure', <String, Object>{
+            'failure': PlayerOpenFailure.unsupported,
+          });
           setState(() {
             _loading = false;
             _error = '该集视频编码（bytevc2）暂不支持播放，请稍后重试';
@@ -1223,6 +1264,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       _currentStream = chosen;
       _preferredDefinition = chosen.definition;
+      _probe?.note('player_opened', <String, Object>{
+        'episode': episode.number,
+        'encrypted': bundle.hasKey,
+      });
       unawaited(_loadDanmaku(episode.id));
 
       if (mounted) {
@@ -1259,6 +1304,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (isQualitySwitch) {
         await _handleSwitchFailure(stream, resumeFrom);
       } else if (mounted) {
+        _probe?.note('player_open_failure', <String, Object>{
+          'failure': PlayerOpenFailure.api,
+        });
         setState(() {
           _loading = false;
           _error = error.userMessage;
@@ -1282,6 +1330,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (isQualitySwitch) {
         await _handleSwitchFailure(stream, resumeFrom);
       } else if (mounted) {
+        _probe?.note('player_open_failure', <String, Object>{
+          'failure': PlayerOpenFailure.exception,
+        });
         setState(() {
           _loading = false;
           _error = '播放失败，请重试';
@@ -1346,9 +1397,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 换流前落盘当前进度；重建后节流写入会在新流上继续。
     _persistProgress(force: true);
     _switchingQuality = true;
+    _probe?.note('player_quality_switch');
     try {
       await _completedSub?.cancel();
       _completedSub = null;
+      _releaseProbe();
       try {
         await player.dispose();
       } catch (_) {
@@ -1362,6 +1415,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       try {
         _buildPlayer();
       } catch (_) {
+        widget.environment.diagnosticSink?.record(
+          'player_open_failure',
+          <String, Object>{'failure': PlayerOpenFailure.exception},
+        );
         if (mounted) {
           setState(() {
             _loading = false;
@@ -2440,6 +2497,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     bool superseded() => !mounted || generation != _preloadGeneration ||
         !_seamlessPreloadEnabled || _episode != next - 1;
     Player? player;
+    PlayerProbe? probe;
+    widget.environment.diagnosticSink?.record(
+      'player_preload_start',
+      <String, Object>{'episode': next},
+    );
     try {
       final PlaybackBundle bundle =
           _prefetchedEpisode == next && _prefetchedBundle != null
@@ -2451,15 +2513,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final StreamInfo chosen = _pickStream(bundle, _currentStream);
       if (chosen.url.isEmpty || (_isWindowsPlatform && bundle.allUndecodable)) {
         _preloadFailedEpisode = next;
+        widget.environment.diagnosticSink?.record(
+          'player_preload_fail',
+          <String, Object>{
+            'episode': next,
+            'failure': PlayerOpenFailure.noStream,
+          },
+        );
         return;
       }
       final PlayerBundle created = widget.environment.createPlayer(
         videoOutputConfiguration(VideoOutputMode.texture),
+        role: PlayerRole.preload,
+        outputMode: VideoOutputMode.texture,
       );
       player = created.player;
+      probe = created.probe;
       final VideoController? controller = created.controller;
       if (controller == null) {
         _preloadFailedEpisode = next;
+        probe?.note('player_preload_fail', <String, Object>{
+          'failure': PlayerOpenFailure.noOutput,
+        });
         return;
       }
       await player.setVolume(0);
@@ -2482,6 +2557,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         while (!_windowsPreloadReady(controller.rect.value, player.state)) {
           if (superseded()) return;
           if (deadline.elapsed >= _preloadLead) {
+            probe?.note('player_preload_timeout', <String, Object>{
+              'elapsed_s': deadline.elapsed.inSeconds,
+            });
             throw TimeoutException('片头缓冲超时');
           }
           await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -2500,13 +2578,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _preloadEpisode = next;
       _preloadBundle = bundle;
       _preloadStream = chosen;
+      _preloadProbe = probe;
+      probe = null;
       player = null; // 所有权交给预加载字段
+      _preloadProbe?.note('player_preload_ready', <String, Object>{
+        'episode': next,
+      });
       if (mounted) {
         setState(() {});
       }
     } catch (error) {
       // 预加载失败不打扰正片：片尾仍走原来的重新 open 路径。
       if (!superseded()) _preloadFailedEpisode = next;
+      probe?.note('player_preload_fail', <String, Object>{
+        'failure': PlayerOpenFailure.exception,
+      });
       debugPrint('[player] 下一集预加载失败: $error');
     } finally {
       if (player != null) {
@@ -2514,6 +2600,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           await player.dispose();
         } catch (_) {}
       }
+      probe?.release();
       _preloading = false;
     }
   }
@@ -2535,6 +2622,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _preloadEpisode = null;
     _preloadBundle = null;
     _preloadStream = null;
+    _preloadProbe?.release();
+    _preloadProbe = null;
     if (player != null) {
       unawaited(_stopAndDisposePreload(player));
     }
@@ -2567,11 +2656,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final Player? oldPlayer = _player;
     _cachedOpenErrorSub?.cancel();
     _cachedOpenErrorSub = null;
+    final PlayerProbe? promoted = _preloadProbe;
+    _preloadProbe = null;
     _preloadPlayer = null;
     _preloadController = null;
     _preloadEpisode = null;
     _preloadBundle = null;
     _preloadStream = null;
+    // 旧主播放器的探针随它一起结束，这一路从现在起是新的主播放器。
+    _releaseProbe();
+    _probe = promoted;
+    promoted?.setRole(PlayerRole.main);
+    promoted?.note('player_preload_promote', <String, Object>{
+      'episode': nextEpisode,
+    });
     _lastFrame?.dispose();
     _lastFrame = null;
     _freezeFrame?.dispose();
