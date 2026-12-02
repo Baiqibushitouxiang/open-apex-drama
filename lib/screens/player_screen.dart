@@ -183,7 +183,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _lookingForNextSeason = false;
 
   /// 用户最近一次选择的清晰度；切集后尽量保持同一档位。
-  String _preferredDefinition = '';
+  /// 初始值取自设置页的「默认清晰度」，为空表示自动（按最高可用档选）。
+  String _preferredDefinition = preferredDefinitionNotifier.value;
 
   /// 用户倍速：全局值（上次选的），切集 / 切清晰度后保持，不回落 1.0。
   double _rate = playbackRateNotifier.value;
@@ -215,7 +216,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 当前季的 seriesId：拉分集、解析播放都用它，而不是固定的 widget.drama.id。
   late String _seriesId = widget.drama.id;
 
-  bool _autoPlay = true;
+  /// 自动连播：与设置页共用同一份全局偏好，任一处改动都落盘并同步。
+  bool _autoPlay = autoPlayNotifier.value;
+
+  /// 切换自动连播：本页状态 + 全局偏好一起改，设置页与下次启动都跟着变。
+  void _setAutoPlay(bool value) {
+    setState(() => _autoPlay = value);
+    unawaited(saveAutoPlay(value));
+  }
 
   /// 自然播完自动切集中的防重入（动画期间 completed 可能再次触发）。
   bool _autoAdvancing = false;
@@ -1892,7 +1900,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     showPlayerActionsSheet(
       context,
       autoPlay: _autoPlay,
-      onAutoPlayChanged: (bool value) => setState(() => _autoPlay = value),
+      onAutoPlayChanged: _setAutoPlay,
       volume: _muted ? 0 : _volume,
       muted: _muted,
       onVolumeChanged: (double value) {
@@ -3403,9 +3411,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                             enabled:
                                                 _episodeCount == 0 ||
                                                 _episode < _episodeCount,
-                                            onToggleAutoPlay: () => setState(
-                                              () => _autoPlay = !_autoPlay,
-                                            ),
+                                            onToggleAutoPlay: () =>
+                                                _setAutoPlay(!_autoPlay),
                                             onOpenNext: _playNext,
                                           ),
                                         ],
@@ -4905,7 +4912,7 @@ class _SpeedSheet extends StatelessWidget {
 
   final double current;
 
-  static const List<double> _rates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const List<double> _rates = kPlaybackRateOptions;
 
   @override
   Widget build(BuildContext context) {
