@@ -140,29 +140,106 @@ class MockCatalogRepository implements CatalogRepository {
   }
 }
 
-/// mock 榜单：按剧的评分/热度排几个榜。
+/// mock 榜单：内容 → 榜单的两级目录 + 条目。
+///
+/// 「全部」与「真人剧」都有同名的热播榜 / 新剧榜（线上就是这样），「演员」
+/// 没有二级榜单——这正是顶部 Tab 重复与演员榜不可达的复现数据。无参调用
+/// 仍返回热播榜 / 新剧榜 / 完结榜，保持旧测试与旧界面可用。
 class MockRankRepository implements RankRepository {
+  /// 平铺的目录：contentId 相同即为同一个内容，boardId 为空表示该内容
+  /// 没有二级榜单（演员）。
+  static const List<RankTab> _directory = <RankTab>[
+    RankTab(label: '热播榜', contentLabel: '全部', contentId: 'all', boardId: 'all_hot'),
+    RankTab(label: '新剧榜', contentLabel: '全部', contentId: 'all', boardId: 'all_new'),
+    RankTab(label: '完结榜', contentLabel: '全部', contentId: 'all', boardId: 'all_done'),
+    RankTab(label: '热播榜', contentLabel: '真人剧', contentId: 'human', boardId: 'human_hot'),
+    RankTab(label: '新剧榜', contentLabel: '真人剧', contentId: 'human', boardId: 'human_new'),
+    RankTab(label: '演员', contentLabel: '演员', contentId: 'actor'),
+  ];
+
+  /// 演员样本：没有对应短剧（drama 为 null），头像留空——演示与测试环境
+  /// 不拉网络图，UI 用人物图标占位。第三条故意不带 actorId，用来覆盖
+  /// 「老数据只给名字」的情况。
+  static const List<RankEntry> _actorEntries = <RankEntry>[
+    RankEntry(
+      rank: 1,
+      actor: '林晚星',
+      actorId: 'actor-1001',
+      score: '700万人气',
+      intro: '《闪婚老公是财阀》',
+      details: <String>['12部作品', '双周追剧89万'],
+    ),
+    RankEntry(
+      rank: 2,
+      actor: '周叙白',
+      actorId: 'actor-1002',
+      score: '699万人气',
+      intro: '《重生之逆风翻盘》',
+      details: <String>['11部作品'],
+    ),
+    RankEntry(
+      rank: 3,
+      actor: '宋知遥',
+      score: '698万人气',
+      intro: '《不如热恋的我们》',
+      details: <String>['10部作品', '双周追剧41万'],
+    ),
+  ];
+
   @override
   Future<RankPage> rankPage({String? contentId, String? boardId}) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    final List<Drama> sorted = <Drama>[...mockDramas]..sort(
-        (Drama a, Drama b) => b.rating.compareTo(a.rating),
-      );
+    // 空 contentId 等价于默认内容「全部」。
+    final String content = (contentId ?? '').isEmpty ? 'all' : contentId!;
+    final String? board = (boardId ?? '').isEmpty ? null : boardId;
+    final List<RankTab> boards = _directory
+        .where((RankTab tab) => tab.contentId == content && tab.boardId.isNotEmpty)
+        .toList(growable: false);
+    // 没指定榜单时取本地 Mock 目录里该内容的首项；线上默认榜由服务端决定，
+    // 不保证是首项。
+    final String active = board ?? (boards.isEmpty ? '' : boards.first.boardId);
     return RankPage(
-      tabs: const <RankTab>[
-        RankTab(label: '热播榜', selected: true),
-        RankTab(label: '新剧榜'),
-        RankTab(label: '完结榜'),
-      ],
-      entries: <RankEntry>[
-        for (int i = 0; i < sorted.length; i++)
-          RankEntry(
-            rank: i + 1,
-            score: '${sorted[i].ratingLabel}分',
-            drama: sorted[i],
+      tabs: <RankTab>[
+        for (final RankTab tab in _directory)
+          RankTab(
+            label: tab.label,
+            contentLabel: tab.contentLabel,
+            contentId: tab.contentId,
+            boardId: tab.boardId,
+            contentSelected: tab.contentId == content,
+            selected: tab.contentId == content && tab.boardId == active,
           ),
       ],
+      entries: content == 'actor' ? _actorEntries : _entriesFor(content, active),
+      contentId: content,
+      boardId: active,
     );
+  }
+
+  /// 不同榜单给不同顺序，切榜能直接看出数据变了。
+  List<RankEntry> _entriesFor(String content, String boardId) {
+    final List<Drama> pool = <Drama>[
+      for (final Drama drama in mockDramas)
+        if (content == 'all' || drama.kind == '短剧' || drama.kind == '电视剧')
+          drama,
+    ];
+    pool.sort((Drama a, Drama b) {
+      if (boardId.endsWith('_new')) {
+        return b.episodes.compareTo(a.episodes);
+      }
+      if (boardId.endsWith('_done')) {
+        return a.title.compareTo(b.title);
+      }
+      return b.rating.compareTo(a.rating);
+    });
+    return <RankEntry>[
+      for (final (int index, Drama drama) in pool.indexed)
+        RankEntry(
+          rank: index + 1,
+          score: '${drama.ratingLabel}分',
+          drama: drama,
+        ),
+    ];
   }
 }
 

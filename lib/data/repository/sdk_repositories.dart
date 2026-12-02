@@ -10,6 +10,7 @@ import '../../models/playback.dart';
 import '../../models/search_results.dart';
 import '../../models/series_detail.dart';
 import '../mappers.dart';
+import '../rank_mapper.dart';
 import '../recommend_rotation.dart';
 import '../remote/openhongguo_service.dart';
 import 'repositories.dart';
@@ -592,38 +593,8 @@ class SdkRankRepository implements RankRepository {
       final ShortRanking ranking = await client.shortRank(
         ShortRankQuery(content: contentId, board: boardId),
       );
-      return RankPage(
-        tabs: <RankTab>[
-          for (final RankContent content in ranking.contents)
-            for (final RankBoard board in content.boards)
-              RankTab(
-                label: board.name,
-                contentId: content.id,
-                boardId: board.id,
-                selected: content.selected || board.selected,
-              ),
-        ],
-        entries: <RankEntry>[
-          // 注意用 position（页面名次，从 1 开始）而非 rank（服务端编号，
-          // 推广行前后重复、推荐榜个性化、预约榜可能全 0——v1.1.0 显示
-          // 1,1,2,3… 与全 0 的根因）。position 异常时回退行序。
-          for (final (int index, RankItem item) in ranking.items.indexed)
-            RankEntry(
-              rank: item.position > 0
-                  ? item.position
-                  : (item.rank > 0 ? item.rank : index + 1),
-              score: item.score,
-              actor: item.actor,
-              drama: dramaFromSummary(
-                SeriesSummary(
-                  id: item.seriesId,
-                  title: item.title,
-                  coverUrl: item.coverUrl,
-                ),
-              ),
-            ),
-        ],
-      );
+      // 两级目录与演员行的映射在 data/rank_mapper.dart，便于脱离网络单测。
+      return rankPageFromRanking(ranking);
     } catch (error) {
       throw OpenhongguoService.translate(error);
     }
