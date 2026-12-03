@@ -2,14 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/catalog.dart';
+import '../models/drama.dart';
 import '../providers/data_providers.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/page_header.dart';
 import '../widgets/page_layout.dart';
-import '../widgets/poster_artwork.dart';
-import '../widgets/underline_tabs.dart';
+import '../widgets/rank_entries_sliver.dart';
+import '../widgets/rank_menu.dart';
+import '../widgets/rank_skeletons.dart';
+import '../widgets/rank_tab_bar.dart';
 import 'drama_detail_screen.dart';
 
 class RankScreen extends ConsumerStatefulWidget {
@@ -20,34 +23,49 @@ class RankScreen extends ConsumerStatefulWidget {
 }
 
 class _RankScreenState extends ConsumerState<RankScreen> {
-  /// 默认榜单的 family 键：[contentId, boardId] 均传空串。
-  /// const 字面量保证键值稳定，命中同一条 provider 缓存。
-  static const List<String> _defaultIds = <String>['', ''];
+  /// 默认请求：[contentId, boardId] 均传空串，由服务端选默认分类与榜单。
+  static const List<String> _initialIds = <String>['', ''];
 
-  List<String> _ids = _defaultIds;
-  int _tabIndex = 0;
+  List<String> _ids = _initialIds;
 
-  /// 最近一次拿到的 Tab 集合；切 Tab 重新加载时保持 Tab 条不闪空。
+  /// 最近一次拿到的 Tab 菜单：切分类重新加载时保持 Tab 条不闪空。
   List<RankTab> _tabs = const <RankTab>[];
 
-  /// 是否已按服务端返回的 selected 标记对齐过默认 Tab。
-  bool _tabSynced = false;
+  /// contentId → 最近一次服务端返回的 boardId，切回看过的分类时先按它高亮。
+  final Map<String, String> _knownBoards = <String, String>{};
+
+  /// boardId → 该榜是否为演员榜，用于切换加载期间的骨架形状。
+  final Map<String, bool> _actorBoards = <String, bool>{};
 
   AsyncValue<RankPage> get _pageAsync => ref.watch(rankPageProvider(_ids));
 
-  void _onTabChanged(int index) {
-    if (index < 0 || index >= _tabs.length || index == _tabIndex) {
+  void _onContentSelected(String contentId, String visibleContentId) {
+    final bool sameDefaultRequest = _ids[0] == contentId && _ids[1].isEmpty;
+    if (sameDefaultRequest &&
+        (contentId == visibleContentId ||
+            ref.read(rankPageProvider(_ids)).isLoading)) {
       return;
     }
-    final RankTab tab = _tabs[index];
-    setState(() {
-      _tabIndex = index;
-      _ids = <String>[tab.contentId, tab.boardId];
-    });
+    // boardId 留空：让服务端返回该分类的默认榜单。
+    setState(() => _ids = <String>[contentId, '']);
+  }
+
+  void _onBoardSelected(String contentId, String boardId) {
+    if (_ids[0] == contentId && _ids[1] == boardId) {
+      return;
+    }
+    setState(() => _ids = <String>[contentId, boardId]);
   }
 
   void _retry() {
     ref.invalidate(rankPageProvider(_ids));
+  }
+
+  void _openDrama(RankEntry entry) {
+    final Drama? drama = entry.drama;
+    if (drama != null) {
+      openDramaDetail(context, drama);
+    }
   }
 
   @override
@@ -56,17 +74,34 @@ class _RankScreenState extends ConsumerState<RankScreen> {
     final double horizontal = horizontalPagePadding(context);
     final AsyncValue<RankPage> pageAsync = _pageAsync;
     final RankPage? page = pageAsync.value;
-    final List<RankTab> pageTabs = page?.tabs ?? const <RankTab>[];
+    if (page != null) {
+      _remember(page);
+    }
 
-    // 首次拿到数据后对齐服务端标记的选中 Tab；无标记则保持第 0 个。
-    if (!_tabSynced && pageTabs.isNotEmpty) {
-      _tabSynced = true;
-      final int selected = pageTabs.indexWhere((RankTab tab) => tab.selected);
-      _tabIndex = selected >= 0 ? selected : 0;
-    }
-    if (pageTabs.isNotEmpty) {
-      _tabs = pageTabs;
-    }
+    final RankMenu menu = RankMenu.fromTabs(_tabs);
+    final int contentIndex = menu.contentIndex(
+      served: page?.contentId ?? '',
+      requested: _ids[0],
+    );
+    final RankContentGroup? group = menu.groupAt(contentIndex);
+    final List<RankTab> boards = group?.boards ?? const <RankTab>[];
+    final String visibleContentId = group?.contentId ?? '';
+    final int boardIndex = menu.boardIndex(
+      contentIndex,
+      served: page?.boardId ?? '',
+      requested: _ids[1],
+      known: _knownBoards,
+    );
+    final bool awaitingDefaultBoard =
+        pageAsync.isLoading && page == null && _ids[1].isEmpty;
+    final String pendingContent = visibleContentId;
+    final String pendingBoard = _ids[1].isNotEmpty || boards.isEmpty
+        ? _ids[1]
+        : boards[boardIndex].boardId;
+    // 加载期间沿用上次记住的榜类型；服务端不回 boardId 时按分类记。
+    final bool actorSkeleton =
+        _actorBoards[pendingBoard.isNotEmpty ? pendingBoard : pendingContent] ??
+        false;
 
     return Scaffold(
       backgroundColor: colors.page,
@@ -81,15 +116,11 @@ class _RankScreenState extends ConsumerState<RankScreen> {
                 child: CustomScrollView(
                   slivers: <Widget>[
                     SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          horizontal,
-                          8,
-                          horizontal,
-                          2,
-                        ),
-                        child: Text(
-                          '全站热播 · 每小时更新',
+                      child: _pad(
+                        horizontal,
+                        8,
+                        Text(
+                          '全站榜单',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.3,
@@ -99,25 +130,34 @@ class _RankScreenState extends ConsumerState<RankScreen> {
                       ),
                     ),
                     SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          horizontal,
-                          12,
-                          horizontal,
-                          0,
-                        ),
-                        child: _tabs.isEmpty
-                            ? const _SkeletonTabs()
-                            : UnderlineTabs(
-                                labels: <String>[
-                                  for (final RankTab tab in _tabs) tab.label,
+                      child: _pad(
+                        horizontal,
+                        12,
+                        menu.isEmpty
+                            ? (pageAsync.isLoading
+                                  ? const RankSkeletonTabs()
+                                  : const SizedBox.shrink())
+                            : RankTabBar(
+                                contentLabels: menu.contentLabels,
+                                contentIds: menu.contentIds,
+                                selectedContentIndex: contentIndex,
+                                onContentSelected: (String id) =>
+                                    _onContentSelected(id, visibleContentId),
+                                boardLabels: <String>[
+                                  for (final RankTab board in boards)
+                                    board.label,
                                 ],
-                                selectedIndex: _tabIndex,
-                                onChanged: _onTabChanged,
+                                boardIds: <String>[
+                                  for (final RankTab board in boards)
+                                    board.boardId,
+                                ],
+                                selectedBoardIndex:
+                                    awaitingDefaultBoard ? -1 : boardIndex,
+                                onBoardSelected: _onBoardSelected,
                               ),
                       ),
                     ),
-                    ..._bodySlivers(pageAsync, horizontal),
+                    ..._bodySlivers(pageAsync, horizontal, actorSkeleton),
                   ],
                 ),
               ),
@@ -128,18 +168,46 @@ class _RankScreenState extends ConsumerState<RankScreen> {
     );
   }
 
-  /// 榜单主体三态：首载骨架 / 错误重试 / 空数据 / 正常列表。
-  List<Widget> _bodySlivers(AsyncValue<RankPage> pageAsync, double horizontal) {
+  /// 记下服务端返回的菜单、真实选中 ID 与该榜类型，供切分类时占位使用。
+  void _remember(RankPage page) {
+    if (page.tabs.isNotEmpty) {
+      _tabs = page.tabs;
+    }
+    final bool actor = page.entries.isNotEmpty &&
+        page.entries.every((RankEntry e) => e.isActor);
+    if (page.boardId.isNotEmpty) {
+      _knownBoards[page.contentId] = page.boardId;
+    }
+    // 服务端不回 boardId 时（Mock、默认榜）按分类记，骨架才能沿用上次形状。
+    final String key = page.boardId.isNotEmpty ? page.boardId : page.contentId;
+    if (key.isNotEmpty) {
+      _actorBoards[key] = actor;
+    }
+    if (_ids[1].isNotEmpty) {
+      _actorBoards[_ids[1]] = actor;
+    }
+  }
+
+  Widget _pad(double horizontal, double top, Widget child) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontal, top, horizontal, 0),
+      child: child,
+    );
+  }
+
+  /// 榜单主体：切分类/首载骨架，错误重试，空数据，正常列表。
+  List<Widget> _bodySlivers(
+    AsyncValue<RankPage> pageAsync,
+    double horizontal,
+    bool actorSkeleton,
+  ) {
+    // 切分类时 provider 换 key 重新加载：旧条目不再展示，只留 Tab 条。
     if (pageAsync.isLoading && !pageAsync.hasValue) {
       return <Widget>[
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 0),
-          sliver: SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (BuildContext context, int index) => const _SkeletonRankRow(),
-              childCount: 6,
-            ),
-          ),
+        RankSkeletonSliver(
+          horizontalPadding: horizontal,
+          columns: rankColumns(MediaQuery.sizeOf(context).width),
+          isActor: actorSkeleton,
         ),
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ];
@@ -147,343 +215,53 @@ class _RankScreenState extends ConsumerState<RankScreen> {
 
     if (pageAsync.hasError && !pageAsync.isLoading) {
       return <Widget>[
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 36),
-            child: EmptyState(
-              icon: Icons.leaderboard_outlined,
-              title: '榜单加载失败',
-              message: '网络似乎开小差了，稍后再试试',
-              actionLabel: '重新加载',
-              onAction: _retry,
-            ),
+        _messageSliver(
+          EmptyState(
+            icon: Icons.leaderboard_outlined,
+            title: '榜单加载失败',
+            message: '网络似乎开小差了，稍后再试试',
+            actionLabel: '重新加载',
+            onAction: _retry,
           ),
         ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ];
     }
 
+    // 缺剧集数据的短剧行打不开详情，直接隐藏；演员行按自身类型渲染。
     final List<RankEntry> entries =
         pageAsync.value?.entries ?? const <RankEntry>[];
-    if (entries.isEmpty) {
+    final List<RankEntry> rows = entries
+        .where((RankEntry e) => e.isActor || e.drama != null)
+        .toList(growable: false);
+    if (rows.isEmpty) {
       return <Widget>[
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 36),
-            child: EmptyState(
-              icon: Icons.leaderboard_outlined,
-              title: '榜单正在整理中',
-              message: '更多好剧正在集结，稍后再来看看',
-            ),
+        _messageSliver(
+          const EmptyState(
+            icon: Icons.leaderboard_outlined,
+            title: '榜单正在整理中',
+            message: '更多好剧正在集结，稍后再来看看',
           ),
         ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ];
     }
 
-    // 桌面宽窗多列：榜单行 2-3 列并排，避免整行只放一个条目。
-    final double width = MediaQuery.sizeOf(context).width;
-    final int columns = width >= 1160 ? 3 : (width >= 720 ? 2 : 1);
-
     return <Widget>[
-      SliverPadding(
-        padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 0),
-        sliver: SliverList(
-          delegate: SliverChildBuilderDelegate((
-            BuildContext context,
-            int index,
-          ) {
-            final int start = index * columns;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  for (int j = start; j < start + columns; j++) ...<Widget>[
-                    Expanded(
-                      child: j < entries.length
-                          ? _RankRow(
-                              entry: entries[j],
-                              onTap: () =>
-                                  openDramaDetail(context, entries[j].drama),
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                    if (j < start + columns - 1) const SizedBox(width: 18),
-                  ],
-                ],
-              ),
-            );
-          }, childCount: (entries.length + columns - 1) ~/ columns),
-        ),
+      RankEntriesSliver(
+        entries: rows,
+        horizontalPadding: horizontal,
+        onOpen: _openDrama,
       ),
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 24),
-          child: Center(
-            child: Text(
-              '榜单每日 00:00 更新 · 数据来自全站播放热度',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 10.5,
-                height: 1.3,
-                color: context.colors.textTertiary,
-              ),
-            ),
-          ),
-        ),
-      ),
+      const SliverToBoxAdapter(child: SizedBox(height: 24)),
     ];
   }
-}
 
-/// Tab 数据未就绪时的占位条，高度与 [UnderlineTabs] 对齐。
-class _SkeletonTabs extends StatelessWidget {
-  const _SkeletonTabs();
-
-  @override
-  Widget build(BuildContext context) {
-    final Color base = context.colors.surfaceMuted;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.only(left: 2, top: 10, bottom: 7),
-      child: Row(
-        children: <Widget>[
-          for (int i = 0; i < 3; i++)
-            Padding(
-              padding: EdgeInsets.only(right: i == 2 ? 0 : 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Container(
-                    height: 14,
-                    width: i == 0 ? 44 : 52,
-                    decoration: BoxDecoration(
-                      color: base,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 榜单行骨架：名次 + 海报 + 两行文字的灰色占位。
-class _SkeletonRankRow extends StatelessWidget {
-  const _SkeletonRankRow();
-
-  @override
-  Widget build(BuildContext context) {
-    final Color base = context.colors.surfaceMuted;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 34,
-            height: 20,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: base,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Container(
-            width: 62,
-            height: 84,
-            decoration: BoxDecoration(
-              color: base,
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Container(
-                  height: 13,
-                  width: 128,
-                  decoration: BoxDecoration(
-                    color: base,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(height: 9),
-                Container(
-                  height: 10,
-                  width: 84,
-                  decoration: BoxDecoration(
-                    color: base,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  height: 10,
-                  width: 60,
-                  decoration: BoxDecoration(
-                    color: base,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RankRow extends StatelessWidget {
-  const _RankRow({required this.entry, required this.onTap});
-
-  final RankEntry entry;
-  final VoidCallback onTap;
-
-  int get _rank => entry.rank;
-
-  Color _rankColor(AppColors colors) {
-    if (_rank == 1) {
-      return colors.brand;
-    }
-    if (_rank <= 3) {
-      return colors.rankGold;
-    }
-    return colors.textTertiary;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final AppColors colors = context.colors;
-    return Semantics(
-      button: true,
-      label: '第$_rank名，${entry.drama.title}，${entry.score}',
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '$_rank',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: _rank <= 3 ? 24 : 20,
-                    height: 1,
-                    fontWeight: FontWeight.w800,
-                    fontStyle: FontStyle.italic,
-                    color: _rankColor(colors),
-                    letterSpacing: -0.5,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                width: 62,
-                height: 84,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: colors.hairline.withValues(alpha: 0.7),
-                    width: 0.8,
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: PosterArtwork(
-                    drama: entry.drama,
-                    variant: PosterVariant.thumb,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 13),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      entry.drama.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.3,
-                        fontWeight: FontWeight.w600,
-                        color: colors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.local_fire_department_rounded,
-                          size: 13,
-                          color: colors.brand,
-                        ),
-                        const SizedBox(width: 3),
-                        Flexible(
-                          child: Text(
-                            entry.score,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.2,
-                              color: colors.textSecondary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (entry.actor.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 5),
-                      Text(
-                        entry.actor,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          height: 1.2,
-                          color: colors.textSecondary,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 5),
-                    Text(
-                      entry.drama.metaLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        height: 1.2,
-                        color: colors.textTertiary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(
-                Icons.play_circle_outline_rounded,
-                size: 24,
-                color: colors.textTertiary,
-              ),
-            ],
-          ),
+  Widget _messageSliver(Widget child) {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 36),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[child, const SizedBox(height: 24)],
         ),
       ),
     );

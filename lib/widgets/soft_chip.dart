@@ -10,12 +10,16 @@ class SoftChip extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.onLongPress,
     this.dense = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+
+  /// 长按动作（搜索历史用来删单条）；为空时不注册长按手势。
+  final VoidCallback? onLongPress;
   final bool dense;
 
   @override
@@ -32,6 +36,7 @@ class SoftChip extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Container(
             padding: EdgeInsets.symmetric(
               horizontal: dense ? 11 : 14,

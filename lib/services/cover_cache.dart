@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../models/drama.dart';
 
@@ -45,6 +46,39 @@ class CoverCache {
         .getFileStream(drama.coverUrl, key: key)
         .where((FileResponse event) => event is FileInfo)
         .map((FileResponse info) => File((info as FileInfo).file.path));
+  }
+
+  /// 清空封面缓存（磁盘）。测试注入的实现不处理。
+  Future<void> clear() async {
+    if (_fetch != null) {
+      return;
+    }
+    await (_real ??= _createManager()).emptyCache();
+  }
+
+  /// 估算封面缓存占用（字节）。统计失败时返回 null。
+  Future<int?> sizeBytes() async {
+    if (_fetch != null) {
+      return null;
+    }
+    try {
+      final Directory base = await getTemporaryDirectory();
+      final Directory dir = Directory(
+        '${base.path}${Platform.pathSeparator}$_cacheKey',
+      );
+      if (!await dir.exists()) {
+        return 0;
+      }
+      int total = 0;
+      await for (final FileSystemEntity entity in dir.list(recursive: true)) {
+        if (entity is File) {
+          total += await entity.length();
+        }
+      }
+      return total;
+    } catch (_) {
+      return null;
+    }
   }
 
   static BaseCacheManager _createManager() {

@@ -9,7 +9,9 @@ import '../../models/drama.dart';
 import '../../models/playback.dart';
 import '../../models/search_results.dart';
 import '../../models/series_detail.dart';
+import '../../services/runtime_config.dart';
 import '../mappers.dart';
+import '../rank_mapper.dart';
 import '../recommend_rotation.dart';
 import '../remote/openhongguo_service.dart';
 import 'repositories.dart';
@@ -592,38 +594,8 @@ class SdkRankRepository implements RankRepository {
       final ShortRanking ranking = await client.shortRank(
         ShortRankQuery(content: contentId, board: boardId),
       );
-      return RankPage(
-        tabs: <RankTab>[
-          for (final RankContent content in ranking.contents)
-            for (final RankBoard board in content.boards)
-              RankTab(
-                label: board.name,
-                contentId: content.id,
-                boardId: board.id,
-                selected: content.selected || board.selected,
-              ),
-        ],
-        entries: <RankEntry>[
-          // 注意用 position（页面名次，从 1 开始）而非 rank（服务端编号，
-          // 推广行前后重复、推荐榜个性化、预约榜可能全 0——v1.1.0 显示
-          // 1,1,2,3… 与全 0 的根因）。position 异常时回退行序。
-          for (final (int index, RankItem item) in ranking.items.indexed)
-            RankEntry(
-              rank: item.position > 0
-                  ? item.position
-                  : (item.rank > 0 ? item.rank : index + 1),
-              score: item.score,
-              actor: item.actor,
-              drama: dramaFromSummary(
-                SeriesSummary(
-                  id: item.seriesId,
-                  title: item.title,
-                  coverUrl: item.coverUrl,
-                ),
-              ),
-            ),
-        ],
-      );
+      // 两级目录与演员行的映射在 data/rank_mapper.dart，便于脱离网络单测。
+      return rankPageFromRanking(ranking);
     } catch (error) {
       throw OpenhongguoService.translate(error);
     }
@@ -640,9 +612,13 @@ class SdkPlaybackRepository implements PlaybackRepository {
     DateTime Function()? now,
     List<Duration>? resolveBackoff,
     DeviceRotation? rotation,
+    PlaybackChannel Function()? playbackChannel,
   })  : _service = service ?? OpenhongguoService.instance,
         _now = now ?? DateTime.now,
         _backoff = resolveBackoff ?? _resolveBackoff,
+        // 取址通道由 runtime.json 远程控制，见 [RuntimeConfig]。
+        _playbackChannel = playbackChannel ??
+            (() => RuntimeConfig.playbackChannel.value),
         // 注入自定义 service 的测试请一并注入 rotation：默认那个绑在真实单例上。
         _rotation = rotation ?? OpenhongguoService.rotation();
 
@@ -650,6 +626,7 @@ class SdkPlaybackRepository implements PlaybackRepository {
   final DateTime Function() _now;
   final List<Duration> _backoff;
   final DeviceRotation _rotation;
+  final PlaybackChannel Function() _playbackChannel;
   final Map<String, PlaybackBundle> _cache = <String, PlaybackBundle>{};
 
   /// 缓存条目上限：长时间追剧不会无限增长，超了淘汰最早写入的那条。
@@ -838,7 +815,10 @@ class SdkPlaybackRepository implements PlaybackRepository {
       final PlaybackBundle? recovered = await _rotation.rotate<PlaybackBundle>(
         (OpenhongguoClient client) async {
           final PlaybackBundle bundle =
-              bundleFrom(await client.resolvePlayback(episodeId));
+              bundleFrom(await client.resolvePlayback(
+                episodeId,
+                channel: _playbackChannel().wire,
+              ));
           if (!bundle.hasPlayableStream || !_isUsable(bundle)) {
             return null;
           }
@@ -868,8 +848,10 @@ class SdkPlaybackRepository implements PlaybackRepository {
       try {
         final PlaybackBundle bundle = await _guard<PlaybackBundle>(
           (OpenhongguoClient client) async {
-            final PlaybackResult result =
-                await client.resolvePlayback(episodeId);
+            final PlaybackResult result = await client.resolvePlayback(
+              episodeId,
+              channel: _playbackChannel().wire,
+            );
             return bundleFrom(result);
           },
         );

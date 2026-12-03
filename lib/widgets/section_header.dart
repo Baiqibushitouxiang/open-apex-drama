@@ -9,12 +9,17 @@ class SectionHeader extends StatelessWidget {
     this.trailing,
     this.trailingIcon,
     this.onTrailingTap,
+    this.showChevron = true,
   });
 
   final String title;
   final String? trailing;
   final IconData? trailingIcon;
   final VoidCallback? onTrailingTap;
+
+  /// 右侧尾部是否带箭头。动作型尾部（如「清空」）传 false，避免箭头
+  /// 被读成「查看更多」。
+  final bool showChevron;
 
   @override
   Widget build(BuildContext context) {
@@ -37,11 +42,12 @@ class SectionHeader extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 1),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 15,
-                color: colors.textTertiary,
-              ),
+              if (showChevron)
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 15,
+                  color: colors.textTertiary,
+                ),
             ],
           );
 

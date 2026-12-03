@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -108,13 +110,88 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
   /// 解析失败的剧不再每帧重试，避免降级数据刷爆接口；用户点画面可手动重试。
   final Set<String> _failed = <String>{};
 
+  /// 桌面端滚轮累计量与切页中标记：滚一格就整页切换，
+  /// 动画期间丢弃后续输入，避免一次滚轮连切好几部。
+  double _wheelAccum = 0;
+  bool _stepping = false;
+
+  /// 用 [defaultTargetPlatform] 而不是 [Platform.isWindows]：widget 测试里也能覆盖。
+  bool get _isDesktop =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
+  @override
+  void initState() {
+    super.initState();
+    // 桌面端方向键整页切换。HardwareKeyboard 处理器先于焦点链，
+    // PageView 自身不会再把 ↓ 当成一小段滚动。
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+  }
+
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _loadToken++;
     unawaited(_current?.dispose());
     unawaited(_next?.dispose());
     _controller.dispose();
     super.dispose();
+  }
+
+  /// 滚轮一格（约 100 像素）即切一部；触控板小增量会先累计再触发。
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (!_isDesktop || event is! PointerScrollEvent) {
+      return;
+    }
+    _wheelAccum += event.scrollDelta.dy;
+    if (_wheelAccum.abs() < 40) {
+      return;
+    }
+    final int direction = _wheelAccum > 0 ? 1 : -1;
+    _wheelAccum = 0;
+    _stepPage(direction);
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (!_isDesktop || !widget.active || event is! KeyDownEvent) {
+      return false;
+    }
+    // 播放页、弹窗盖在上面时不抢按键。
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      return false;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+        event.logicalKey == LogicalKeyboardKey.pageDown) {
+      _stepPage(1);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+        event.logicalKey == LogicalKeyboardKey.pageUp) {
+      _stepPage(-1);
+      return true;
+    }
+    return false;
+  }
+
+  void _stepPage(int direction) {
+    if (_stepping || !_controller.hasClients) {
+      return;
+    }
+    final int from = _controller.page?.round() ?? _index;
+    final int target = (from + direction).clamp(0, _feed.length - 1);
+    if (target == from) {
+      return;
+    }
+    _stepping = true;
+    unawaited(
+      _controller
+          .animateToPage(
+            target,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() => _stepping = false),
+    );
   }
 
   @override
@@ -667,29 +744,36 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen> {
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            PageView.builder(
-              controller: _controller,
-              scrollDirection: Axis.vertical,
-              itemCount: total,
-              onPageChanged: _onPageChanged,
-              itemBuilder: (BuildContext context, int page) {
-                final Drama drama = _feed[page];
-                // 只有当前剧在这一页挂 Video；下一部在屏幕外预热，
-                // 避免 PageView 未构建相邻页时首帧等待超时。
-                final _FeedMedia? media = _current?.dramaId == drama.id
-                    ? _current
-                    : (_next?.dramaId == drama.id ? _next : null);
-                return WatchFeedPage(
-                  drama: drama,
-                  episodeCount: media?.episodeCount ?? drama.episodes,
-                  player: media?.player,
-                  controller: media?.controller,
-                  ready: media?.ready ?? false,
-                  isLast: page == total - 1,
-                  onTogglePlay: _togglePlay,
-                  onOpenFull: () => _openFull(drama),
-                );
-              },
+            // 桌面端由 [_handlePointerSignal] 接管滚轮：整页切换，
+            // 所以这里关掉连续滚动，避免滚轮既滚一段又切一页。
+            Listener(
+              onPointerSignal: _handlePointerSignal,
+              child: PageView.builder(
+                controller: _controller,
+                scrollDirection: Axis.vertical,
+                physics:
+                    _isDesktop ? const NeverScrollableScrollPhysics() : null,
+                itemCount: total,
+                onPageChanged: _onPageChanged,
+                itemBuilder: (BuildContext context, int page) {
+                  final Drama drama = _feed[page];
+                  // 只有当前剧在这一页挂 Video；下一部在屏幕外预热，
+                  // 避免 PageView 未构建相邻页时首帧等待超时。
+                  final _FeedMedia? media = _current?.dramaId == drama.id
+                      ? _current
+                      : (_next?.dramaId == drama.id ? _next : null);
+                  return WatchFeedPage(
+                    drama: drama,
+                    episodeCount: media?.episodeCount ?? drama.episodes,
+                    player: media?.player,
+                    controller: media?.controller,
+                    ready: media?.ready ?? false,
+                    isLast: page == total - 1,
+                    onTogglePlay: _togglePlay,
+                    onOpenFull: () => _openFull(drama),
+                  );
+                },
+              ),
             ),
             Positioned(
               top: 0,

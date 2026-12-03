@@ -1,0 +1,89 @@
+# 手动触发的工具链任务：在 macOS runner 上把 openhongguo 的 Go 核编成
+# OpenhongguoCore.xcframework 并作为 artifact 上传。
+#
+# 为什么需要它：SDK 的 iOS 二进制（xcframework）随 git 依赖分发，只有 macOS
+# 能编。本地 Windows 编不了，维护者的 Mac 不一定连得上 github.com，CI 的
+# macos-15 runner 是唯一稳定可用的编译环境。
+#
+# 用途：fork 里的 iOS 产物落后于 internal/protocol/sign 时（例如 2026-11-25
+# 的 x-medusa 修复只重编了 Android / Windows），在这里编一份替换掉。
+#
+# 输入 ref 为 openhongguo 的 commit；flutter_layout=true 时按
+# bindings/mobile/build.sh 里 put_ios_only 的口径去掉 macOS 切片，产物可直接
+# 覆盖 bindings/flutter/ios/OpenhongguoCore.xcframework。
+
+name: Build iOS SDK core
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: openhongguo 的 commit 或分支
+        required: true
+        default: df01210
+      flutter_layout:
+        description: 去掉 macOS 切片，对齐 flutter 绑定目录
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios-core:
+    name: Build OpenhongguoCore.xcframework
+    runs-on: macos-15
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          # 与 SDK bindings/mobile/core/go.mod 的 go 1.26.0 对齐。
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Clone SDK
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/Sxuan-Coder/openhongguo.git sdk
+          cd sdk
+          git checkout --quiet "${{ inputs.ref }}"
+          echo "SDK ref: $(git rev-parse HEAD)"
+
+      - name: Build core (gomobile)
+        run: |
+          set -euo pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          # 与 core/go.mod 里钉的 x/mobile 版本一致，避免工具链与库版本错配。
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261011034528-197770444867
+          gomobile init
+          cd sdk/bindings/mobile
+          ./build.sh ios
+          find ios/OpenhongguoCore.xcframework -mindepth 1 -maxdepth 2 | sort
+
+      - name: Mirror put_ios_only
+        if: ${{ inputs.flutter_layout }}
+        run: |
+          set -euo pipefail
+          xcf=sdk/bindings/flutter/ios/OpenhongguoCore.xcframework
+          rm -rf "$xcf"
+          cp -R sdk/bindings/mobile/ios/OpenhongguoCore.xcframework sdk/bindings/flutter/ios/
+          rm -rf "$xcf"/macos-*
+          python3 -I - "$xcf/Info.plist" <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              info = plistlib.load(f)
+          info["AvailableLibraries"] = [
+              lib for lib in info["AvailableLibraries"]
+              if lib["SupportedPlatform"] != "macos"
+          ]
+          with open(path, "wb") as f:
+              plistlib.dump(info, f)
+          PY
+          ls -1 sdk/bindings/flutter/ios/OpenhongguoCore.xcframework
+
+      - name: Upload xcframework
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenhongguoCore.xcframework
+          path: ${{ inputs.flutter_layout && 'sdk/bindings/flutter/ios/OpenhongguoCore.xcframework' || 'sdk/bindings/mobile/ios/OpenhongguoCore.xcframework' }}
+          if-no-files-found: error

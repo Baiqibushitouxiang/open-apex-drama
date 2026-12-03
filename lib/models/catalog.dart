@@ -19,44 +19,88 @@ class DramaPage {
 }
 
 /// 榜单页数据：顶部内容/榜单 Tab + 条目列表。
+///
+/// 服务端的目录是两级的：内容（全部 / 真人剧 / 演员…）下面挂榜单
+/// （推荐榜 / 热播榜…），不同内容下会出现同名榜单。这里仍保留平铺的
+/// [tabs]，但每项带上 [contentLabel] / [contentSelected]，由 UI 先按内容
+/// 过滤再展示榜单，避免顶部出现重复的同名 Tab。
 @immutable
 class RankTab {
   const RankTab({
     required this.label,
+    this.contentLabel = '全部',
     this.contentId = '',
     this.boardId = '',
     this.selected = false,
+    this.contentSelected = false,
   });
 
+  /// 榜单名，如「热播榜」。
   final String label;
+
+  /// 所属内容的显示名，如「全部」「真人剧」「演员」。
+  final String contentLabel;
   final String contentId;
   final String boardId;
+
+  /// 当前内容与当前榜单**同时**被选中才算当前 Tab；
+  /// 不能用「内容选中 or 榜单选中」，否则同一内容下的所有榜单都会被点亮。
   final bool selected;
+
+  /// 所属内容本身是否被选中（一级 Tab 用）。
+  final bool contentSelected;
 }
 
 @immutable
 class RankEntry {
   const RankEntry({
     required this.rank,
-    required this.drama,
+    this.drama,
     this.score = '',
     this.actor = '',
+    this.actorId = '',
+    this.avatarUrl = '',
+    this.intro = '',
+    this.details = const <String>[],
   });
 
   final int rank;
-  final Drama drama;
 
-  /// 显示热度，如 "2550万热度"。
+  /// 剧集条目；演员行没有对应短剧，保持 null，不要为它拼一部假剧。
+  final Drama? drama;
+
+  /// 显示热度，如 "2550万热度"；演员行是人气，如 "700万人气"。
   final String score;
   final String actor;
+
+  /// 演员行的演员标识与头像；演员行的 [actor] 是演员名。
+  /// （SDK 另有账号 ID userId，与这里的演员标识不是一回事。）
+  final String actorId;
+  final String avatarUrl;
+
+  /// 演员行代表作（"《某剧》"）与附注行（"10部作品"）。
+  final String intro;
+  final List<String> details;
+
+  /// 是不是演员榜行：带演员 ID，或没有剧集但有演员名。
+  bool get isActor => actorId.isNotEmpty || (drama == null && actor.isNotEmpty);
 }
 
 @immutable
 class RankPage {
-  const RankPage({required this.tabs, required this.entries});
+  const RankPage({
+    required this.tabs,
+    required this.entries,
+    this.contentId = '',
+    this.boardId = '',
+  });
 
   final List<RankTab> tabs;
   final List<RankEntry> entries;
+
+  /// 本页对应的内容 / 榜单 ID（服务端回显）；默认榜单为空串。
+  final String contentId;
+  final String boardId;
 }
 
 /// 搜索候选：联想词或热词条目。

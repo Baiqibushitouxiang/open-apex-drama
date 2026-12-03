@@ -4,7 +4,7 @@ publish_to: 'none'
 
 # 版本号规则：buildNumber = major*100 + minor*10 + patch（1.4.0 -> 140）
 # 与已发布 Release 的版本保持连续；发版用 tool/bump_version.ps1 自增。
-version: 1.7.0+170
+version: 1.7.3+173
 
 environment:
   sdk: ^3.13.7
@@ -20,7 +20,7 @@ dependencies:
     git:
       url: https://github.com/Sxuan-Coder/openhongguo.git
       path: bindings/flutter
-      ref: '28898ae'
+      ref: "4de0fc2"
   flutter_riverpod: ^3.4.3
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
