@@ -69,7 +69,9 @@ Future<void> main() async {
   await loadPlaybackPrefs();
   await loadDanmakuPrefs();
   await loadFeedPrefs();
-  // 远程运行时配置（取址通道）走网络，不阻塞启动：拿不到就沿用缓存/默认回退链。
+  // 先把磁盘里的运行时配置应用上（很快），保证 SDK 客户端创建时已经知道
+  // 签名服务地址；网络刷新放到 runApp 之后，不阻塞启动。
+  await RuntimeConfig.applyCached();
   unawaited(RuntimeConfig.load());
   runApp(
     ProviderScope(

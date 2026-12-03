@@ -22,6 +22,7 @@ import '../widgets/setting_tile.dart';
 import '../widgets/settings_group.dart';
 import 'about_screen.dart';
 import 'playback_settings_screen.dart';
+import 'storage_settings_screen.dart';
 import 'placeholder_screen.dart';
 import 'sdk_debug_screen.dart';
 import 'webdav_sync_screen.dart';
@@ -428,6 +429,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         icon: Icons.file_download_outlined,
                         title: '导出诊断日志',
                         onTap: _exporting ? null : _exportDiagnostics,
+                      ),
+                      SettingTile(
+                        icon: Icons.cleaning_services_outlined,
+                        title: '存储与缓存',
+                        onTap: () => openStorageSettings(context),
                       ),
                       SettingTile(
                         icon: Icons.info_outline_rounded,

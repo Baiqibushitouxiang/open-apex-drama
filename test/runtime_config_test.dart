@@ -4,13 +4,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:apexduanju/services/runtime_config.dart';
 
 void main() {
-  const String channelKey = 'runtime.playbackChannel.v1';
-  const String fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v1';
+  const String channelKey = 'runtime.playbackChannel.v2';
+  const String fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v2';
   final DateTime base = DateTime(2026, 12, 2, 10);
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     RuntimeConfig.resetForTest();
+    // 单测不打真网络：默认所有镜像都不可达。
+    RuntimeConfig.fetchOverride = (Uri uri) async => null;
+  });
+
+  tearDown(() {
+    RuntimeConfig.fetchOverride = null;
   });
 
   test('通道名解析，未知取值回落到 auto', () {
@@ -89,19 +95,69 @@ void main() {
     expect(RuntimeConfig.signerUrl.value, 'http://127.0.0.1:19830');
     expect(RuntimeConfig.signerToken.value, 't1');
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('runtime.signerUrl.v1'), 'http://127.0.0.1:19830');
-    expect(prefs.getString('runtime.signerToken.v1'), 't1');
+    expect(prefs.getString('runtime.signerUrl.v2'), 'http://127.0.0.1:19830');
+    expect(prefs.getString('runtime.signerToken.v2'), 't1');
   });
 
   test('缓存里的签名服务地址在启动时生效', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
-      'runtime.signerUrl.v1': 'http://10.0.0.2:19830',
-      'runtime.signerToken.v1': '',
+      'runtime.signerUrl.v2': 'http://10.0.0.2:19830',
+      'runtime.signerToken.v2': '',
       fetchedAtKey: base.millisecondsSinceEpoch,
     });
     await RuntimeConfig.load(now: () => base, fetch: (_) async => null);
 
     expect(RuntimeConfig.signerUrl.value, 'http://10.0.0.2:19830');
+  });
+
+  test('applyCached 只读缓存、不发请求', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'runtime.signerUrl.v2': 'https://sign.example.com',
+      'runtime.playbackChannel.v2': 'video_tab',
+    });
+    bool requested = false;
+    await RuntimeConfig.applyCached();
+    expect(RuntimeConfig.signerUrl.value, 'https://sign.example.com');
+    expect(RuntimeConfig.playbackChannel.value, PlaybackChannel.videoTab);
+    expect(requested, isFalse);
+  });
+
+  test('ready 有缓存时直接返回', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'runtime.signerUrl.v2': 'https://sign.example.com',
+    });
+    await RuntimeConfig.ready();
+    expect(RuntimeConfig.signerUrl.value, 'https://sign.example.com');
+  });
+
+  test('ready 无缓存时会去拉一次', () async {
+    int calls = 0;
+    await RuntimeConfig.ready(
+      timeout: const Duration(seconds: 2),
+      fetch: (Uri uri) async {
+        calls++;
+        return '{"signer":{"url":"https://sign.example.com"}}';
+      },
+    );
+    expect(calls, 1);
+    expect(RuntimeConfig.signerUrl.value, 'https://sign.example.com');
+  });
+
+  test('refreshNow 清缓存后按新配置覆盖', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'runtime.signerUrl.v2': 'https://old.example.com',
+    });
+    await RuntimeConfig.applyCached();
+    expect(RuntimeConfig.signerUrl.value, 'https://old.example.com');
+
+    await RuntimeConfig.refreshNow(
+      fetch: (Uri uri) async =>
+          '{"playback":{"channel":"v5"},"signer":{"url":"https://new.example.com"}}',
+    );
+
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(RuntimeConfig.signerUrl.value, 'https://new.example.com');
+    expect(prefs.getString('runtime.signerUrl.v2'), 'https://new.example.com');
   });
 
   test('配置结构不对时保持默认回退链', () async {
