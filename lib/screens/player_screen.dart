@@ -282,10 +282,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 旧启动会把已经开播的画面覆盖成错误态（表现为有声音、没画面、还挂着报错）。
   int _bootToken = 0;
 
-  /// 长按画面：临时切到 [_holdRate] 倍速，松手恢复用户原倍速。
+  /// 长按画面：临时切到 [_activeHoldRate] 倍速，松手恢复用户原倍速。
   /// 快进/快退由左右滑动与键盘 ←/→ 承担，长按不再做 10 秒步进。
   bool _holdSpeedActive = false;
   static const double _holdRate = 2.0;
+  static const double _holdRateHigh = 3.0;
+
+  /// 长按倍速必须比用户当前倍速快，否则用户在 2.5x/3x 下长按反而会变慢。
+  double get _activeHoldRate =>
+      _rate >= _holdRate ? _holdRateHigh : _holdRate;
 
   /// 桌面 ←/→ 单次快进/快退的步长。
   static const Duration _keyboardSeekStep = Duration(seconds: 5);
@@ -2187,7 +2192,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     player.seek(total * fraction.clamp(0.0, 1.0));
   }
 
-  /// 长按开始：临时切到 [_holdRate] 倍速，松手恢复用户原倍速。
+  /// 长按开始：临时切到 [_activeHoldRate] 倍速，松手恢复用户原倍速。
   /// 左右两侧行为一致（快进/快退交给左右滑动）。
   void _startHoldSpeed() {
     final Player? player = _player;
@@ -2195,7 +2200,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     _holdSpeedActive = true;
-    player.setRate(_holdRate);
+    player.setRate(_activeHoldRate);
     if (mounted) {
       setState(() {});
     }
@@ -2371,7 +2376,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       fontSize: settings.fontSize,
                       area: settings.area,
                       // 长按临时倍速同样需要让弹幕跟上进度。
-                      rate: _holdSpeedActive ? _holdRate : _rate,
+                      rate: _holdSpeedActive ? _activeHoldRate : _rate,
                     );
                   },
             ),
@@ -2997,7 +3002,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     return (
       icon: Icons.fast_forward_rounded,
-      label: '${_compactRate(_holdRate)}x 播放中',
+      label: '${_compactRate(_activeHoldRate)}x 播放中',
       time: time,
     );
   }
@@ -3259,7 +3264,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                       area: settings.area,
                                       // 长按临时倍速同样需要让弹幕跟上进度。
                                       rate: _holdSpeedActive
-                                          ? _holdRate
+                                          ? _activeHoldRate
                                           : _rate,
                                     );
                                   },
