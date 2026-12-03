@@ -14,6 +14,8 @@ dependencies:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
+  # HEIC 回退原型：直接调 libheif C API（仅 Windows 原型使用）。
+  ffi: ^2.2.0
   # 水果平台短剧的非官方 SDK（Apache-2.0，上游项目见 README 致谢）。
   # 通过 git 依赖引用自维护 fork；ref 锁定 commit，同步上游后手动更新 ref。
   openhongguo:

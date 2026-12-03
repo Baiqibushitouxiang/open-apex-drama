@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../models/drama.dart';
 import '../services/cover_cache.dart';
+import '../services/heic_fallback.dart';
 import 'gradient_artwork.dart';
 
 enum PosterVariant { card, thumb, full }
@@ -90,6 +92,9 @@ class _CoverImage extends StatefulWidget {
 class _CoverImageState extends State<_CoverImage> {
   StreamSubscription<File>? _subscription;
   File? _file;
+  // HEIC 回退原型：原解码失败后经 libheif 解出的结果。
+  ui.Image? _fallbackImage;
+  bool _fallbackStarted = false;
 
   @override
   void initState() {
@@ -126,8 +131,55 @@ class _CoverImageState extends State<_CoverImage> {
     }, onError: (Object error) {});
   }
 
+  /// 原解码失败后的一次性回退：仅 Windows 且文件确为 HEIC 时才调包内解码。
+  Future<void> _scheduleFallback(File file) async {
+    if (_fallbackStarted || !mounted) {
+      return;
+    }
+    _fallbackStarted = true;
+    if (!Platform.isWindows || !await fileLooksLikeHeic(file.path)) {
+      return;
+    }
+    await _decodeViaLibheif(file);
+  }
+
+  /// 调包内 libheif 解码并转成 [ui.Image]；结果落在 [_fallbackImage]。
+  Future<void> _decodeViaLibheif(File file) async {
+    try {
+      final HeicDecodeResult result = await decodeHeicFile(file.path);
+      // 2026-12 起本 SDK 的 decodeImageFromPixels 是回调式：图片经
+      // onImage 吐回，结果落到 [_fallbackImage] 后原地替换。
+      ui.decodeImageFromPixels(
+        result.rgba,
+        result.width,
+        result.height,
+        ui.PixelFormat.rgba8888,
+        (ui.Image image) {
+          debugPrint(
+            '[heic-fallback] 命中 libheif 包内解码 '
+            '(原解码失败后回退) ${result.width}x${result.height}',
+          );
+          if (mounted) {
+            setState(() => _fallbackImage = image);
+          }
+        },
+      );
+    } catch (error) {
+      debugPrint('[heic-fallback] 包内解码失败：$error');
+      // 失败维持原状：露出底层渐变占位，与原行为一致。
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final ui.Image? fallback = _fallbackImage;
+    if (fallback != null) {
+      return RawImage(
+        image: fallback,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+      );
+    }
     final File? file = _file;
     if (file == null) {
       return const SizedBox.shrink();
@@ -138,7 +190,11 @@ class _CoverImageState extends State<_CoverImage> {
       fit: BoxFit.cover,
       alignment: Alignment.topCenter,
       // CDN 签名 URL 失效、断网且无缓存、缓存目录不可用：静默回落渐变占位。
-      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      // HEIC 原型：Windows 上原解码失败且文件确为 HEIC 时，改走包内 libheif。
+      errorBuilder: (_, _, _) {
+        _scheduleFallback(file);
+        return const SizedBox.shrink();
+      },
       // 加载完成前也露出渐变底，避免闪白。
       frameBuilder:
           (BuildContext context, Widget child, int? frame, bool wasLoaded) {

@@ -106,3 +106,12 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# HEIC 回退原型：随包分发纯解码 libheif / libde265（仅本原型分支）。
+# 构建开关见 tool/build_heic_dlls.md；应用目录显式加载（heic_fallback.dart）。
+set(HEIC_DLL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/heic_dlls")
+if(EXISTS "${HEIC_DLL_DIR}/heif.dll")
+  install(FILES "${HEIC_DLL_DIR}/heif.dll" "${HEIC_DLL_DIR}/libde265.dll"
+    "${HEIC_DLL_DIR}/heifshim.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
