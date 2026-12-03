@@ -93,6 +93,10 @@ class RuntimeConfig {
   static const String _signerUrlKey = 'runtime.signerUrl.v2';
   static const String _signerTokenKey = 'runtime.signerToken.v2';
   static const Duration _ttl = Duration(hours: 6);
+
+  /// 测试用：覆盖取配置的实现，避免单测触发真实网络。
+  @visibleForTesting
+  static Future<String?> Function(Uri uri)? fetchOverride;
   static const Duration _timeout = Duration(seconds: 8);
 
   /// 拉一次配置并应用。
@@ -125,6 +129,7 @@ class RuntimeConfig {
   /// [timeout] 去拉一次配置（新装用户的首次启动走这条，避免整场用内置签名）。
   static Future<void> ready({
     Duration timeout = const Duration(seconds: 4),
+    Future<String?> Function(Uri uri)? fetch,
   }) async {
     if (!_cacheApplied) {
       await applyCached();
@@ -133,14 +138,17 @@ class RuntimeConfig {
       return;
     }
     try {
-      await load().timeout(timeout);
+      await load(fetch: fetch).timeout(timeout);
     } catch (_) {
       // 超时或失败都不阻塞启动：没有签名服务时按内置签名走。
     }
   }
 
   /// 清掉缓存并立刻重新拉取；用于设置页的「刷新运行时配置」。
-  static Future<void> refreshNow() async {
+  static Future<void> refreshNow({
+    Future<String?> Function(Uri uri)? fetch,
+    DateTime Function()? now,
+  }) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.remove(_channelKey);
     await prefs.remove(_fetchedAtKey);
@@ -149,7 +157,7 @@ class RuntimeConfig {
     signerUrl.value = '';
     signerToken.value = '';
     playbackChannel.value = PlaybackChannel.auto;
-    await load(force: true);
+    await load(force: true, fetch: fetch, now: now);
   }
 
   static Future<void> load({
@@ -169,7 +177,8 @@ class RuntimeConfig {
     if (!force && cached != null && fresh) {
       return;
     }
-    final Future<String?> Function(Uri uri) request = fetch ?? _httpGet;
+    final Future<String?> Function(Uri uri) request =
+        fetch ?? fetchOverride ?? _httpGet;
     for (final String url in urls(
       owner: projectRepoOwner,
       repo: projectRepoName,

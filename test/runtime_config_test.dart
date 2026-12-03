@@ -11,6 +11,12 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     RuntimeConfig.resetForTest();
+    // 单测不打真网络：默认所有镜像都不可达。
+    RuntimeConfig.fetchOverride = (Uri uri) async => null;
+  });
+
+  tearDown(() {
+    RuntimeConfig.fetchOverride = null;
   });
 
   test('通道名解析，未知取值回落到 auto', () {
@@ -125,22 +131,33 @@ void main() {
   });
 
   test('ready 无缓存时会去拉一次', () async {
+    int calls = 0;
     await RuntimeConfig.ready(
       timeout: const Duration(seconds: 2),
+      fetch: (Uri uri) async {
+        calls++;
+        return '{"signer":{"url":"https://sign.example.com"}}';
+      },
     );
-    // 测试环境没有网络：ready 必须不抛错，仍然可用。
-    expect(RuntimeConfig.signerUrl.value, isA<String>());
+    expect(calls, 1);
+    expect(RuntimeConfig.signerUrl.value, 'https://sign.example.com');
   });
 
-  test('refreshNow 清缓存后重新拉取', () async {
+  test('refreshNow 清缓存后按新配置覆盖', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'runtime.signerUrl.v2': 'https://old.example.com',
     });
     await RuntimeConfig.applyCached();
     expect(RuntimeConfig.signerUrl.value, 'https://old.example.com');
-    await RuntimeConfig.refreshNow();
+
+    await RuntimeConfig.refreshNow(
+      fetch: (Uri uri) async =>
+          '{"playback":{"channel":"v5"},"signer":{"url":"https://new.example.com"}}',
+    );
+
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('runtime.signerUrl.v2'), isNull);
+    expect(RuntimeConfig.signerUrl.value, 'https://new.example.com');
+    expect(prefs.getString('runtime.signerUrl.v2'), 'https://new.example.com');
   });
 
   test('配置结构不对时保持默认回退链', () async {
