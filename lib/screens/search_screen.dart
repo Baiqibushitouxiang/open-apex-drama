@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_state/search_history.dart';
 import '../data/mappers.dart';
 import '../data/remote/openhongguo_service.dart';
 import '../data/repository/repositories.dart';
@@ -163,6 +164,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
     _debounce?.cancel();
     _focusNode.unfocus();
+    // 记进本地历史：手动回退、点热搜联想词都汇流到这里，单点即可覆盖。
+    unawaited(recordSearchKeyword(text));
     setState(() {
       _committed = text;
       _draft = text;
@@ -317,7 +320,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   List<Widget> _homeSlivers(double horizontal) {
     final AsyncValue<SearchHome> async = ref.watch(searchHomeProvider);
-    return async.when(
+    // 历史是本地数据，不受热搜接口成败影响，因此放在 async.when 之外。
+    return <Widget>[..._historySlivers(horizontal), ...async.when(
       loading: () => <Widget>[
         SliverToBoxAdapter(
           child: Padding(
@@ -409,7 +413,66 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
         ],
       ],
-    );
+    )];
+  }
+
+  /// 搜索历史：本地数据，排在「猜你想搜」之前（用户自己的痕迹优先于推荐）。
+  ///
+  /// 为空时整段不渲染，不留占位。
+  List<Widget> _historySlivers(double horizontal) {
+    return <Widget>[
+      SliverToBoxAdapter(
+        child: ValueListenableBuilder<List<String>>(
+          valueListenable: searchHistory,
+          builder: (BuildContext context, List<String> keywords, Widget? _) {
+            if (keywords.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: horizontal),
+                    child: SectionHeader(
+                      title: '搜索历史',
+                      trailing: '清空',
+                      trailingIcon: Icons.delete_outline_rounded,
+                      onTrailingTap: () => unawaited(clearSearchHistory()),
+                      showChevron: false,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 50,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.symmetric(horizontal: horizontal),
+                      itemCount: keywords.length,
+                      separatorBuilder: (BuildContext _, int _) =>
+                          const SizedBox(width: 8),
+                      itemBuilder: (BuildContext context, int index) {
+                        final String keyword = keywords[index];
+                        return Center(
+                          child: SoftChip(
+                            label: keyword,
+                            selected: false,
+                            onTap: () => _submit(keyword),
+                            onLongPress: () =>
+                                unawaited(removeSearchKeyword(keyword)),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    ];
   }
 
   // -------------------------------------------------------------- 联想词态。

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:apexduanju/app_state/search_history.dart';
 import 'package:apexduanju/data/local/watch_store.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
@@ -35,6 +36,11 @@ import 'package:apexduanju/widgets/drama_card.dart';
 import 'package:apexduanju/widgets/soft_chip.dart';
 
 void main() {
+  setUp(() {
+    // 搜索历史是全局通知器，用例间残留会让搜索页多出一段布局。
+    searchHistory.value = const <String>[];
+  });
+
   final List<Size> sizes = <Size>[
     const Size(320, 640),
     const Size(390, 844),
