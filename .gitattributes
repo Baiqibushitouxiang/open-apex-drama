@@ -1,0 +1,9 @@
+# 换行统一：仓库内一律以 LF 存储。
+# 本机（Windows）core.autocrlf=true 会把文本检出成 CRLF，工具重写成 LF 后
+# git 会先把它记成「已修改」，重算哈希才发现内容没变——状态栏因此反复抖动。
+* text=auto
+
+# macOS / iOS 的 Swift 源固定 LF（工作区与索引一致）。
+# Flutter 会在 pub get / build 时重写 macos/Flutter/GeneratedPluginRegistrant.swift，
+# 这条规则让重写后的文件与索引逐字节相同，不再产生假的 M。
+*.swift text eol=lf
