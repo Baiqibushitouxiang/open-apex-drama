@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:openhongguo/openhongguo.dart';
@@ -21,6 +22,27 @@ class OpenhongguoService {
   static final RegExp _profileName = RegExp('^$_profilePrefix[a-zA-Z0-9_-]+\$');
 
   OpenhongguoClient? _client;
+
+  /// 签名服务不可用时的一次性降级标记：本次会话改用 SDK 内置签名。
+  /// 只降级不回弹，避免每轮请求都去撞挂掉的服务；设置页刷新配置后可以恢复。
+  static bool _signerFallback = false;
+
+  /// 是否已降级到内置签名（设置页展示用）。
+  static bool get signerFallbackActive => _signerFallback;
+
+  /// 标记降级并重建客户端；幂等，失败也不抛。
+  static void activateSignerFallback() {
+    if (_signerFallback) {
+      return;
+    }
+    _signerFallback = true;
+    unawaited(resetClient());
+  }
+
+  /// 恢复使用签名服务（设置页刷新配置后调用）。
+  static void clearSignerFallback() {
+    _signerFallback = false;
+  }
 
   /// 上一次 create/release 的守卫，避免并发首触发生成多个客户端。
   Future<OpenhongguoClient>? _creating;
@@ -64,7 +86,8 @@ class OpenhongguoService {
     await RuntimeConfig.ready();
     // 签名服务由 runtime.json 远程配置（signer.url）：配置了就交给它签，
     // 没配置就沿用 SDK 内置签名。
-    final String signer = RuntimeConfig.signerUrl.value.trim();
+    final String signer =
+        _signerFallback ? '' : RuntimeConfig.signerUrl.value.trim();
     final String token = RuntimeConfig.signerToken.value.trim();
     final OpenhongguoClient client = await OpenhongguoClient.create(
       ClientOptions(
@@ -124,6 +147,10 @@ class OpenhongguoService {
   /// 把 SDK 异常翻译成带语义的 App 异常。
   static ApiException translate(Object error) {
     if (error is OpenhongguoException) {
+      // 签名服务挂了不该让用户完全播不了：本次会话退回内置签名。
+      if (error.code == ErrorCode.signerUnavailable) {
+        activateSignerFallback();
+      }
       return ApiException(
         code: error.code.wire,
         message: error.message,

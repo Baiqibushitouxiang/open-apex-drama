@@ -19,6 +19,12 @@ void main() {
     RuntimeConfig.fetchOverride = null;
   });
 
+  test('没有任何缓存与网络时使用内置签名地址', () async {
+    await RuntimeConfig.applyCached();
+    expect(RuntimeConfig.signerUrl.value, RuntimeConfig.defaultSignerUrl);
+    expect(RuntimeConfig.signerToken.value, RuntimeConfig.defaultSignerToken);
+  });
+
   test('通道名解析，未知取值回落到 auto', () {
     expect(PlaybackChannel.parse('v5'), PlaybackChannel.v5);
     expect(PlaybackChannel.parse('video_tab'), PlaybackChannel.videoTab);
@@ -130,7 +136,9 @@ void main() {
     expect(RuntimeConfig.signerUrl.value, 'https://sign.example.com');
   });
 
-  test('ready 无缓存时会去拉一次', () async {
+  test('ready 在签名地址为空时会去拉一次', () async {
+    // 模拟「没有内置默认值也没有缓存」的情形。
+    RuntimeConfig.signerUrl.value = '';
     int calls = 0;
     await RuntimeConfig.ready(
       timeout: const Duration(seconds: 2),
