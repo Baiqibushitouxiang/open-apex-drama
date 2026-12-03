@@ -37,6 +37,7 @@ Future<void> saveWindowsPreload(bool enabled) async {
 const double kDefaultPlaybackRate = 1.0;
 
 /// 可选倍速档位：播放页倍速面板与设置页「默认倍速」共用，避免两处漂移。
+/// 上限 3.0 由 libmpv 的 `speed` 属性直接支持，无需额外处理音调。
 const List<double> kPlaybackRateOptions = <double>[
   0.5,
   0.75,
@@ -44,6 +45,8 @@ const List<double> kPlaybackRateOptions = <double>[
   1.25,
   1.5,
   2.0,
+  2.5,
+  3.0,
 ];
 
 /// 可选的默认清晰度档位；空串代表「自动」。
