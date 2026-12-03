@@ -79,14 +79,21 @@ class RuntimeConfig {
   static final ValueNotifier<PlaybackChannel> playbackChannel =
       ValueNotifier<PlaybackChannel>(PlaybackChannel.auto);
 
+  /// 内置的默认签名服务：网络配置一次都没拉到（新装 + 镜像不可达）时也能用。
+  /// 它和 runtime.json 里的值一样是公开信息，内置只为兜底，不增加暴露面。
+  static const String defaultSignerUrl = 'https://sign.sxuan.top';
+  static const String defaultSignerToken = 'f7b63fb1844479983bb1c01c46919de2d11ddc9a979f0b4a720964fa05a048d3';
+
   /// openhongguo-signer 签名服务的地址；为空时用 SDK 内置签名。
   ///
   /// 2026-12-02 抓包验证：服务端只认签名服务（真 libmetasec）产出的 x-medusa，
   /// 内置签名那档会被判空。跑一个签名服务、把地址填进 runtime.json 即可恢复。
-  static final ValueNotifier<String> signerUrl = ValueNotifier<String>('');
+  static final ValueNotifier<String> signerUrl =
+      ValueNotifier<String>(defaultSignerUrl);
 
   /// 签名服务的 token；服务端没开 SIGNER_TOKEN 时留空。
-  static final ValueNotifier<String> signerToken = ValueNotifier<String>('');
+  static final ValueNotifier<String> signerToken =
+      ValueNotifier<String>(defaultSignerToken);
 
   static const String _channelKey = 'runtime.playbackChannel.v2';
   static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v2';
@@ -154,8 +161,8 @@ class RuntimeConfig {
     await prefs.remove(_fetchedAtKey);
     await prefs.remove(_signerUrlKey);
     await prefs.remove(_signerTokenKey);
-    signerUrl.value = '';
-    signerToken.value = '';
+    signerUrl.value = defaultSignerUrl;
+    signerToken.value = defaultSignerToken;
     playbackChannel.value = PlaybackChannel.auto;
     await load(force: true, fetch: fetch, now: now);
   }
@@ -277,8 +284,8 @@ class RuntimeConfig {
   @visibleForTesting
   static void resetForTest() {
     playbackChannel.value = PlaybackChannel.auto;
-    signerUrl.value = '';
-    signerToken.value = '';
+    signerUrl.value = defaultSignerUrl;
+    signerToken.value = defaultSignerToken;
     _cacheApplied = false;
   }
 }

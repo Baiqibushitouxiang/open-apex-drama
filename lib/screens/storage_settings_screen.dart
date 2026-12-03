@@ -56,7 +56,7 @@ class _StorageSettingsScreenState extends State<StorageSettingsScreen> {
     String message;
     try {
       await RuntimeConfig.refreshNow();
-      // 配置变了要重建客户端，否则本次会话仍用旧配置。
+      OpenhongguoService.clearSignerFallback();
       await OpenhongguoService.resetClient();
       message = RuntimeConfig.signerUrl.value.isEmpty
           ? '配置已刷新，仍使用内置签名'
@@ -158,7 +158,9 @@ class _StorageSettingsScreenState extends State<StorageSettingsScreen> {
                                 SettingTile(
                                   icon: Icons.verified_user_outlined,
                                   title: '签名服务',
-                                  value: url.isEmpty ? '内置' : '已启用',
+                                  value: OpenhongguoService.signerFallbackActive
+                                      ? '已回退内置'
+                                      : (url.isEmpty ? '内置' : '已启用'),
                                   showDivider: false,
                                 ),
                       ),
