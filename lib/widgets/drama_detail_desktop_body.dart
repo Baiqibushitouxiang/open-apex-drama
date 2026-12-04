@@ -572,7 +572,8 @@ class _DesktopSeasonBar extends StatelessWidget {
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: seasons.length,
-          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          separatorBuilder: (BuildContext _, int _) =>
+              const SizedBox(width: 8),
           itemBuilder: (BuildContext context, int index) {
             final bool active = index == selectedIndex;
             return InkWell(
