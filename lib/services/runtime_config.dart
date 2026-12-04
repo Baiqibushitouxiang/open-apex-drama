@@ -95,10 +95,19 @@ class RuntimeConfig {
   static final ValueNotifier<String> signerToken =
       ValueNotifier<String>(defaultSignerToken);
 
+  /// 哪些请求交给签名服务：`playback`（默认，只签播放取址）或 `all`。
+  /// 目录、详情、弹幕用内置签名就够，服务端只卡播放；只签播放能把签名
+  /// 请求量压到约三成。
+  static final ValueNotifier<String> signerScope =
+      ValueNotifier<String>(defaultSignerScope);
+
+  static const String defaultSignerScope = 'playback';
+
   static const String _channelKey = 'runtime.playbackChannel.v2';
   static const String _fetchedAtKey = 'runtime.playbackChannel.fetchedAt.v2';
   static const String _signerUrlKey = 'runtime.signerUrl.v2';
   static const String _signerTokenKey = 'runtime.signerToken.v2';
+  static const String _signerScopeKey = 'runtime.signerScope.v2';
   static const Duration _ttl = Duration(hours: 6);
 
   /// 测试用：覆盖取配置的实现，避免单测触发真实网络。
@@ -126,6 +135,10 @@ class RuntimeConfig {
     final String? token = prefs.getString(_signerTokenKey);
     if (token != null) {
       signerToken.value = token;
+    }
+    final String? scope = prefs.getString(_signerScopeKey);
+    if (scope != null && scope.trim().isNotEmpty) {
+      signerScope.value = scope.trim();
     }
     _cacheApplied = true;
   }
@@ -161,8 +174,10 @@ class RuntimeConfig {
     await prefs.remove(_fetchedAtKey);
     await prefs.remove(_signerUrlKey);
     await prefs.remove(_signerTokenKey);
+    await prefs.remove(_signerScopeKey);
     signerUrl.value = defaultSignerUrl;
     signerToken.value = defaultSignerToken;
+    signerScope.value = defaultSignerScope;
     playbackChannel.value = PlaybackChannel.auto;
     await load(force: true, fetch: fetch, now: now);
   }
@@ -194,7 +209,8 @@ class RuntimeConfig {
         final String? body = await request(Uri.parse(url));
         final String? raw = _channelValue(body);
         final String? signer = _signerField(body, 'url');
-        if (raw == null && signer == null) {
+        final String scopeValue = (_signerField(body, 'scope') ?? '').trim();
+        if (raw == null && signer == null && scopeValue.isEmpty) {
           continue;
         }
         if (raw != null) {
@@ -207,6 +223,10 @@ class RuntimeConfig {
           final String token = (_signerField(body, 'token') ?? '').trim();
           signerToken.value = token;
           await prefs.setString(_signerTokenKey, token);
+        }
+        if (scopeValue.isNotEmpty) {
+          signerScope.value = scopeValue;
+          await prefs.setString(_signerScopeKey, scopeValue);
         }
         await prefs.setInt(_fetchedAtKey, current.millisecondsSinceEpoch);
         return;
@@ -286,6 +306,7 @@ class RuntimeConfig {
     playbackChannel.value = PlaybackChannel.auto;
     signerUrl.value = defaultSignerUrl;
     signerToken.value = defaultSignerToken;
+    signerScope.value = defaultSignerScope;
     _cacheApplied = false;
   }
 }

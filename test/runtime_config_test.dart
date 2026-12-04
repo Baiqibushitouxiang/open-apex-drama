@@ -19,10 +19,20 @@ void main() {
     RuntimeConfig.fetchOverride = null;
   });
 
-  test('没有任何缓存与网络时使用内置签名地址', () async {
+  test('没有任何缓存与网络时使用内置签名配置', () async {
     await RuntimeConfig.applyCached();
     expect(RuntimeConfig.signerUrl.value, RuntimeConfig.defaultSignerUrl);
     expect(RuntimeConfig.signerToken.value, RuntimeConfig.defaultSignerToken);
+    expect(RuntimeConfig.signerScope.value, 'playback');
+  });
+
+  test('签名范围随配置覆盖', () async {
+    await RuntimeConfig.load(
+      now: () => base,
+      fetch: (Uri uri) async =>
+          '{"signer":{"scope":"all"}}',
+    );
+    expect(RuntimeConfig.signerScope.value, 'all');
   });
 
   test('通道名解析，未知取值回落到 auto', () {
