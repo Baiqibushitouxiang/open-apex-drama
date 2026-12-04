@@ -4,6 +4,7 @@
   },
   "signer": {
     "url": "https://sign.sxuan.top",
-    "token": "f7b63fb1844479983bb1c01c46919de2d11ddc9a979f0b4a720964fa05a048d3"
+    "token": "f7b63fb1844479983bb1c01c46919de2d11ddc9a979f0b4a720964fa05a048d3",
+    "scope": "playback"
   }
 }

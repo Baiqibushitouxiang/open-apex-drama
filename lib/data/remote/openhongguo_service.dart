@@ -89,12 +89,14 @@ class OpenhongguoService {
     final String signer =
         _signerFallback ? '' : RuntimeConfig.signerUrl.value.trim();
     final String token = RuntimeConfig.signerToken.value.trim();
+    final String scope = RuntimeConfig.signerScope.value.trim();
     final OpenhongguoClient client = await OpenhongguoClient.create(
       ClientOptions(
         deviceResets: 2,
         profilePath: selected == null ? null : profileFile(selected).path,
         signerUrl: signer.isEmpty ? null : signer,
         signerToken: token.isEmpty ? null : token,
+        signerScope: scope.isEmpty ? null : scope,
       ),
     );
     _client = client;

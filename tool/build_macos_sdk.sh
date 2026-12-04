@@ -17,7 +17,7 @@
 # 用法：
 #   tool/build_macos_sdk.sh              # 用 SDK 仓库的当前检出
 #   OHG_SDK_DIR=/path/to/sdk tool/build_macos_sdk.sh
-#   OHG_REF=4b89dd6 tool/build_macos_sdk.sh   # 检出指定 commit（CI 用）
+#   OHG_REF=9572638 tool/build_macos_sdk.sh   # 检出指定 commit（CI 用）
 #
 # 需要：Go 1.22+、Xcode 命令行工具（clang、lipo）。
 
@@ -28,7 +28,7 @@ OUT_DIR="$REPO_ROOT/macos/Frameworks"
 OUT_LIB="$OUT_DIR/libopenhongguo.a"
 
 # 与 pubspec.yaml 里 openhongguo 的 git 依赖 ref 保持一致。
-OHG_REF="${OHG_REF:-4b89dd6}"
+OHG_REF="${OHG_REF:-9572638}"
 OHG_SDK_DIR="${OHG_SDK_DIR:-}"
 
 GO="${GO:-go}"

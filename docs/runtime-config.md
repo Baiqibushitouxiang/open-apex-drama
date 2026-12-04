@@ -6,7 +6,7 @@
 ```json
 {
   "playback": { "channel": "" },
-  "signer": { "url": "", "token": "" }
+  "signer": { "url": "", "token": "", "scope": "playback" }
 }
 ```
 
@@ -48,6 +48,17 @@ docker run -d --name openhongguo-signer -p 19830:19830 beilunyang/openhongguo-si
 ```
 
 `signer.token` 只在服务端设置了 `SIGNER_TOKEN` 时填写。留空即沿用内置签名。
+
+`signer.scope` 决定哪些请求交给签名服务：
+
+| 取值 | 行为 |
+|---|---|
+| `playback`（默认） | 只签播放取址（`/novel/player/video_model`、`/multi_video_model`），其余走内置签名 |
+| `all` | 所有带签名的请求都交给签名服务 |
+
+线上统计（2026-12-03，30 分钟 6,900 次）：弹幕 57%、播放 26%、详情 6%、列表 11%，
+而目录/详情/弹幕用内置签名实测都正常——只签播放能把签名量压到约三成。
+如果哪天目录接口也开始被卡，把 scope 改成 `all` 即可，不用发版。
 
 安装包里另外内置了一份默认签名服务（代码常量），用于**一次配置都没拉到**的情况
 （新装 + 镜像不可达）：此时仍走签名服务，不会因为拿不到配置就播不了。网络配置
