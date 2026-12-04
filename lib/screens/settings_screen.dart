@@ -468,9 +468,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     WebDavSyncState? syncState,
   ) {
     const List<(IconData, String)> categories = <(IconData, String)>[
-      (Icons.palette_outlined, '外观与通用'),
+      (Icons.dark_mode_outlined, '外观与通用'),
       (Icons.play_circle_outline_rounded, '播放与同步'),
-      (Icons.shield_outlined, '隐私与存储'),
+      (Icons.lock_outline_rounded, '隐私与存储'),
       (Icons.info_outline_rounded, '关于与更新'),
     ];
 
