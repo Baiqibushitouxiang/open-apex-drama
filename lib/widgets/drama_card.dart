@@ -29,13 +29,14 @@ class DramaCard extends StatelessWidget {
     final String metaLine = drama.rating > 0
         ? '${drama.ratingLabel}分 · ${drama.category}'
         : drama.category;
-    // 季号角标只在开启时识别；识别到后替代服务端 badge，避免左上角挤两个标。
-    final String? seasonBadge = showSeasonBadge
-        ? seasonBadgeFromTitle(drama.title)
-        : null;
+    // 季号角标只在开启且确属多季合集时识别：单季剧没有季号可言，
+    // 不跑正则，也避免把「全3季」这类总季数误当季号；识别到后
+    // 替代服务端 badge，避免左上角挤两个标。
+    final bool multiSeason = drama.seasonCount > 1;
+    final String? seasonBadge =
+        showSeasonBadge && multiSeason ? seasonBadgeFromTitle(drama.title) : null;
     final String? topLeftBadge = seasonBadge ?? drama.badge;
     // 多季剧左下角直接标「共X季N集」，右下角的「共X季」不再重复展示。
-    final bool multiSeason = drama.seasonCount > 1;
     final String episodeBadge = multiSeason
         ? '共${drama.seasonCount}季${drama.episodes}集'
         : '全${drama.episodes}集';

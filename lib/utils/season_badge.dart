@@ -26,6 +26,15 @@ final RegExp _ordinalSeason = RegExp(
 ///（排除 SC2、S2X 之类）。用 String 扫描而非单个正则，方便定位匹配起点。
 final RegExp _sSeason = RegExp(r'(?<![A-Za-z])S(\d{1,2})(?![0-9A-Za-z])');
 
+/// 末尾「三季 / 四季 / 一季 / 3季」（无「第」字）：只认剧名结尾，
+/// 且季数字前不能是年/月/日/天/周（排除「一年四季」这类成语）、
+/// 全/共（排除「全3季」总季数）、也不能是数字或中文数字
+///（排除从「十二季」中间截出「二季」这种误匹配）；
+/// 整个剧名就只有「三季」两个字的不认，避免撞上同名短剧。
+final RegExp _tailSeason = RegExp(
+  r'''(?<![年月日天周全共0-9０-９一二两三四五六七八九十])([0-9０-９]{1,2}|[一二两三四五六七八九十]{1,3})季\s*$''',
+);
+
 /// 解析剧名中的季号，识别不到返回 null。
 int? seasonNumberFromTitle(String title) {
   final RegExpMatch? cn = _cnSeason.firstMatch(title);
@@ -46,6 +55,11 @@ int? seasonNumberFromTitle(String title) {
   final RegExpMatch? s = _sSeason.firstMatch(title);
   if (s != null) {
     return _clampSeason(int.tryParse(s.group(1)!));
+  }
+  final RegExpMatch? tail = _tailSeason.firstMatch(title);
+  if (tail != null && tail.start > 0) {
+    final int? number = _parseCnNumber(tail.group(1)!);
+    return number == null ? null : _clampSeason(number);
   }
   return null;
 }

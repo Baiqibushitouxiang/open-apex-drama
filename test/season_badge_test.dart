@@ -29,10 +29,21 @@ void main() {
       expect(seasonBadgeFromTitle('漫剧 S12'), '第12季');
     });
 
+    test('识别末尾无「第」字的季号', () {
+      expect(seasonBadgeFromTitle('全球高考三季'), '第3季');
+      expect(seasonBadgeFromTitle('某剧四季'), '第4季');
+      expect(seasonBadgeFromTitle('某剧一季'), '第1季');
+      expect(seasonBadgeFromTitle('某剧 12季'), '第12季');
+      expect(seasonBadgeFromTitle('某剧十一季'), '第11季');
+    });
+
     test('避免误报', () {
       expect(seasonBadgeFromTitle('KBS2 出品'), isNull); // 台标不是季
       expect(seasonBadgeFromTitle('爱情公寓5'), isNull); // 纯数字结尾不是季
       expect(seasonBadgeFromTitle('这部剧全3季'), isNull); // 总季数不是季号
+      expect(seasonBadgeFromTitle('这部剧共十二季'), isNull); // 总季数不是季号
+      expect(seasonBadgeFromTitle('一年四季'), isNull); // 成语不是季号
+      expect(seasonBadgeFromTitle('四季'), isNull); // 全名只是「四季」不猜
       expect(seasonBadgeFromTitle('第2集精彩剧情'), isNull); // 集不是季
       expect(seasonBadgeFromTitle('三生三世十里桃花'), isNull); // 剧名里的数字词
       expect(seasonBadgeFromTitle('第两百季'), isNull); // 超出支持范围不乱猜
