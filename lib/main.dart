@@ -12,12 +12,14 @@ import 'app_state/appearance.dart';
 import 'app_state/danmaku_prefs.dart';
 import 'app_state/feed_prefs.dart';
 import 'app_state/playback_prefs.dart';
+import 'app_state/privacy_prefs.dart';
 import 'app_state/profile.dart';
 import 'app_state/search_history.dart';
 import 'dev/perf_probe.dart';
 import 'providers/data_providers.dart';
 import 'services/diagnostic_log.dart';
 import 'services/runtime_config.dart';
+import 'services/telemetry_service.dart';
 
 /// 编译期数据源开关：`--dart-define=USE_MOCK=true` 时启动即用 Mock 数据
 /// （桌面开发等场景）；缺省仍为 SDK 直连，Android 行为不变。
@@ -71,10 +73,12 @@ Future<void> main() async {
   await loadDanmakuPrefs();
   await loadFeedPrefs();
   await loadSearchHistory();
+  await loadPrivacyPrefs();
   // 先把磁盘里的运行时配置应用上（很快），保证 SDK 客户端创建时已经知道
   // 签名服务地址；网络刷新放到 runApp 之后，不阻塞启动。
   await RuntimeConfig.applyCached();
   unawaited(RuntimeConfig.load());
+  TelemetryService.instance.trackAppLaunch();
   runApp(
     ProviderScope(
       overrides: [

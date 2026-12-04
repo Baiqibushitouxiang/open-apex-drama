@@ -16,7 +16,7 @@ import '../widgets/setting_tile.dart';
 import 'downloads_screen.dart';
 import 'following_screen.dart';
 import 'membership_screen.dart';
-import 'placeholder_screen.dart';
+import 'feedback_screen.dart';
 import 'rank_screen.dart';
 import 'settings_screen.dart';
 
@@ -588,12 +588,7 @@ class _MenuPanel extends StatelessWidget {
             icon: Icons.chat_bubble_outline_rounded,
             title: '意见反馈',
             iconSize: 20,
-            onTap: () => openPlaceholder(
-              context,
-              title: '意见反馈',
-              icon: Icons.chat_bubble_outline_rounded,
-              message: '反馈入口将在后续版本开放',
-            ),
+            onTap: () => openFeedback(context),
           ),
           SettingTile(
             icon: Icons.settings_outlined,
