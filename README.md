@@ -249,6 +249,8 @@ PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改�
   通过 git 依赖引用自维护 fork [Sxuan-Coder/openhongguo](https://github.com/Sxuan-Coder/openhongguo)
   （含预编译原生库与 Windows 桥接）
 - [media_kit](https://github.com/media-kit/media-kit) — mpv 内核播放器
+- [libheif](https://github.com/strukturag/libheif) / [libde265](https://github.com/strukturag/libde265)
+  — HEIC 封面解码（LGPL-3.0；Windows 随包分发纯解码构建，见 `tool/build_heic_dlls.md`）
 - [Flutter](https://flutter.dev) / [Riverpod](https://riverpod.dev)
 - [linux.do](https://linux.do/) — 开发者交流社区
 

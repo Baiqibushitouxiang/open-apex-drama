@@ -13,7 +13,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
     # 1. Version (three segments; build number stays out of filenames)
-    $pubspec = (Get-Content (Join-Path $repoRoot "pubspec.yaml")) -join "`n"
+    $pubspec = (Get-Content (Join-Path $repoRoot "pubspec.yaml") -Encoding UTF8) -join "`n"
     $version = [regex]::Match($pubspec, '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)').Groups[1].Value
     if (-not $version) { throw "Cannot parse version from pubspec.yaml" }
     Write-Host "==> Packaging ApexDrama v$version"
