@@ -197,7 +197,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool isWide = MediaQuery.sizeOf(context).width >= 900;
+    final bool isWide = MediaQuery.sizeOf(context).width >= 840;
     final AppColors colors = context.colors;
     final double horizontal = horizontalPagePadding(context);
     final double contentWidth = pageContentWidth(context);
