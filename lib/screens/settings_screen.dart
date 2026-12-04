@@ -273,7 +273,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
-    final double horizontal = horizontalPagePadding(context);
+    final double horizontal = horizontalFormPadding(context);
     final WebDavSyncState? syncState = ref.watch(webDavSyncProvider).value;
 
     return Scaffold(

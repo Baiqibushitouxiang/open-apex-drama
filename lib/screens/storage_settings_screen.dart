@@ -119,7 +119,7 @@ class _StorageSettingsScreenState extends State<StorageSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final double horizontal = horizontalPagePadding(context);
+    final double horizontal = horizontalFormPadding(context);
     return Scaffold(
       backgroundColor: context.colors.page,
       body: AmbientGlow(
