@@ -23,7 +23,7 @@ import '../widgets/settings_group.dart';
 import 'about_screen.dart';
 import 'playback_settings_screen.dart';
 import 'storage_settings_screen.dart';
-import 'placeholder_screen.dart';
+import 'privacy_settings_screen.dart';
 import 'sdk_debug_screen.dart';
 import 'webdav_sync_screen.dart';
 
@@ -117,15 +117,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _followSystem
           ? ThemeMode.system
           : (_nightMode ? ThemeMode.dark : ThemeMode.light),
-    );
-  }
-
-  void _open(BuildContext context, String title, IconData icon) {
-    openPlaceholder(
-      context,
-      title: title,
-      icon: icon,
-      message: '「$title」将在后续版本开放',
     );
   }
 
@@ -347,15 +338,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 16),
                   SettingsGroup(
                     children: <Widget>[
-                      SettingTile(
-                        icon: Icons.person_outline_rounded,
-                        title: '账号与安全',
-                        onTap: () => _open(
-                          context,
-                          '账号与安全',
-                          Icons.person_outline_rounded,
-                        ),
-                      ),
                       ValueListenableBuilder<double>(
                         valueListenable: playbackRateNotifier,
                         builder: (BuildContext context, double rate, _) {
@@ -402,8 +384,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       SettingTile(
                         icon: Icons.lock_outline_rounded,
                         title: '隐私设置',
-                        onTap: () =>
-                            _open(context, '隐私设置', Icons.lock_outline_rounded),
+                        onTap: () => openPrivacySettings(context),
                       ),
                       ValueListenableBuilder<UserProfile>(
                         valueListenable: profileNotifier,
@@ -451,15 +432,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  _LogoutButton(
-                    onTap: () => openPlaceholder(
-                      context,
-                      title: '退出登录',
-                      icon: Icons.logout_rounded,
-                      message: '当前为界面演示，未接入账号体系',
-                    ),
-                  ),
                   const SizedBox(height: 18),
                   Center(
                     child: Text(
@@ -475,42 +447,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LogoutButton extends StatelessWidget {
-  const _LogoutButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppColors colors = context.colors;
-    return Material(
-      color: colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(13),
-        side: BorderSide(color: colors.hairline, width: 0.8),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          height: 50,
-          child: Center(
-            child: Text(
-              '退出登录',
-              style: TextStyle(
-                fontSize: 14.5,
-                height: 1.2,
-                fontWeight: FontWeight.w500,
-                color: colors.textPrimary,
-              ),
-            ),
-          ),
         ),
       ),
     );
