@@ -59,6 +59,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _nightMode = false;
   bool _checkingUpdate = false;
   bool _exporting = false;
+  int _desktopCategory = 0;
   String _currentVersion = '';
 
   /// 「版本+构建号」，导出报告用；平台通道未就绪时为空，报告里标「未知」。
@@ -273,6 +274,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
+    final bool isWide = MediaQuery.sizeOf(context).width >= 840;
     final double horizontal = horizontalFormPadding(context);
     final WebDavSyncState? syncState = ref.watch(webDavSyncProvider).value;
 
@@ -283,9 +285,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           children: <Widget>[
             const PageHeader(title: '设置'),
             Expanded(
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 28),
-                children: <Widget>[
+              child: isWide
+                  ? _buildDesktopSplitBody(context, colors, syncState)
+                  : ListView(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        10,
+                        horizontal,
+                        28,
+                      ),
+                      children: <Widget>[
                   SettingsGroup(
                     children: <Widget>[
                       SettingTile(
@@ -443,12 +452,276 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                   ),
-                ],
-              ),
+                    ],
+                  ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  /// 桌面端双栏设置中心（宽度 >= 840px）：左侧分类菜单 + 右侧对应设置面板。
+  Widget _buildDesktopSplitBody(
+    BuildContext context,
+    AppColors colors,
+    WebDavSyncState? syncState,
+  ) {
+    const List<(IconData, String)> categories = <(IconData, String)>[
+      (Icons.palette_outlined, '外观与通用'),
+      (Icons.play_circle_outline_rounded, '播放与同步'),
+      (Icons.shield_outlined, '隐私与存储'),
+      (Icons.info_outline_rounded, '关于与更新'),
+    ];
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1040),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(28, 12, 28, 28),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(
+                width: 220,
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colors.hairline, width: 0.8),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (int i = 0; i < categories.length; i++)
+                        Padding(
+                          padding: EdgeInsets.only(
+                            bottom: i == categories.length - 1 ? 0 : 4,
+                          ),
+                          child: Material(
+                            color: _desktopCategory == i
+                                ? colors.accentSoft
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(10),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: () =>
+                                  setState(() => _desktopCategory = i),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 11,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      categories[i].$1,
+                                      size: 18,
+                                      color: _desktopCategory == i
+                                          ? colors.accentText
+                                          : colors.textSecondary,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        categories[i].$2,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: _desktopCategory == i
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: _desktopCategory == i
+                                              ? colors.accentText
+                                              : colors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 24),
+              Expanded(
+                child: ListView(
+                  children: <Widget>[
+                    Text(
+                      categories[_desktopCategory].$2,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    ..._desktopCategoryPanels(context, syncState),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _desktopCategoryPanels(
+    BuildContext context,
+    WebDavSyncState? syncState,
+  ) {
+    return switch (_desktopCategory) {
+      0 => <Widget>[
+        SettingsGroup(
+          children: <Widget>[
+            SettingTile(
+              icon: Icons.brightness_auto_outlined,
+              title: '跟随系统',
+              trailing: Switch(
+                value: _followSystem,
+                onChanged: (bool value) {
+                  setState(() => _followSystem = value);
+                  _applyAppearance();
+                },
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            SettingTile(
+              icon: Icons.dark_mode_outlined,
+              title: '夜间模式',
+              trailing: Switch(
+                value: _followSystem
+                    ? MediaQuery.platformBrightnessOf(context) ==
+                          Brightness.dark
+                    : _nightMode,
+                onChanged: _followSystem
+                    ? null
+                    : (bool value) {
+                        setState(() => _nightMode = value);
+                        _applyAppearance();
+                      },
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            SettingTile(
+              icon: Icons.notifications_none_rounded,
+              title: '消息通知',
+              showDivider: false,
+              trailing: Switch(
+                value: _notificationsEnabled,
+                onChanged: (bool value) =>
+                    setState(() => _notificationsEnabled = value),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
+        ),
+      ],
+      1 => <Widget>[
+        SettingsGroup(
+          children: <Widget>[
+            ValueListenableBuilder<double>(
+              valueListenable: playbackRateNotifier,
+              builder: (BuildContext context, double rate, _) {
+                return ValueListenableBuilder<String>(
+                  valueListenable: preferredDefinitionNotifier,
+                  builder: (BuildContext context, String definition, _) {
+                    return SettingTile(
+                      icon: Icons.play_circle_outline_rounded,
+                      title: '播放设置',
+                      value: _playbackSummary(rate, definition),
+                      onTap: () => openPlaybackSettings(context),
+                    );
+                  },
+                );
+              },
+            ),
+            SettingTile(
+              icon: Icons.cloud_sync_outlined,
+              title: 'WebDAV 云同步',
+              value: _syncSummary(syncState),
+              showDivider: false,
+              onTap: () => openWebDavSync(context),
+            ),
+          ],
+        ),
+      ],
+      2 => <Widget>[
+        SettingsGroup(
+          children: <Widget>[
+            SettingTile(
+              icon: Icons.lock_outline_rounded,
+              title: '隐私设置',
+              onTap: () => openPrivacySettings(context),
+            ),
+            SettingTile(
+              icon: Icons.cleaning_services_outlined,
+              title: '存储与缓存',
+              onTap: () => openStorageSettings(context),
+            ),
+            SettingTile(
+              key: _exportTileKey,
+              icon: Icons.file_download_outlined,
+              title: '导出诊断日志',
+              showDivider: false,
+              onTap: _exporting ? null : _exportDiagnostics,
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        ValueListenableBuilder<UserProfile>(
+          valueListenable: profileNotifier,
+          builder: (BuildContext context, UserProfile profile, _) {
+            if (profile.nickname.trim() != _debugNickname) {
+              return const SizedBox.shrink();
+            }
+            return SettingsGroup(
+              children: <Widget>[
+                SettingTile(
+                  icon: Icons.bug_report_outlined,
+                  title: 'SDK 调试',
+                  showDivider: false,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (BuildContext context) => const SdkDebugScreen(),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+      _ => <Widget>[
+        SettingsGroup(
+          children: <Widget>[
+            SettingTile(
+              icon: Icons.system_update_rounded,
+              title: '检查更新',
+              value: _checkingUpdate
+                  ? '检查中…'
+                  : (_currentVersion.isEmpty ? null : 'v$_currentVersion'),
+              onTap: _checkingUpdate ? null : _checkUpdate,
+            ),
+            SettingTile(
+              icon: Icons.info_outline_rounded,
+              title: '关于我们',
+              value: _currentVersion.isEmpty ? null : 'v$_currentVersion',
+              showDivider: false,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (BuildContext context) => const AboutScreen(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    };
   }
 }
