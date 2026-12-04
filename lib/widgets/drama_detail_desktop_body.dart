@@ -402,7 +402,11 @@ class _RightEpisodePanel extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               Text(
-                totalCount > 0 ? '共 $totalCount 集 · 当前第 $selectedEpisode 集' : '暂未开播',
+                totalCount > 0
+                    ? seasons.isNotEmpty
+                        ? '共 $totalCount 集 · 当前第 $selectedEpisode 集 · 点击季名可切换不同季'
+                        : '共 $totalCount 集 · 当前第 $selectedEpisode 集'
+                    : '暂未开播',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: Colors.white.withValues(alpha: 0.56),

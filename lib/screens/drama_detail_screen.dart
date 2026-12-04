@@ -100,6 +100,24 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     final bool isFavorite = ref.watch(isFavoriteProvider(drama.id));
     final double screenWidth = MediaQuery.sizeOf(context).width;
     final bool isWide = screenWidth >= 840;
+    // 点集号直接播放与「立即播放」共用同一入口；返回后清掉临时选中，
+    // 让季与集回到默认展示。
+    Future<void> playAt(int targetEpisode) async {
+      await openPlayer(
+        context,
+        dramaForSeason(
+          drama,
+          showSeasons ? seasons[seasonIndex] : null,
+        ),
+        episodeNumber: targetEpisode,
+      );
+      if (mounted) {
+        setState(() {
+          _selectedEpisode = null;
+          _seasonIndex = -1;
+        });
+      }
+    }
     final double horizontal = isWide
         ? 28
         : (horizontalPagePadding(context) < 20
@@ -189,29 +207,17 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                     ? seasons[seasonIndex].episodeCount
                                     : drama.episodes,
                                 selectedEpisode: episode,
-                                onSelectEpisode: (int ep) =>
-                                    setState(() => _selectedEpisode = ep),
+                                // 点集号即选中并直接播放，省掉再点「立即播放」。
+                                onSelectEpisode: (int ep) {
+                                  setState(() => _selectedEpisode = ep);
+                                  playAt(ep);
+                                },
                                 seasons: showSeasons
                                     ? seasons
                                     : const <SeasonInfo>[],
                                 selectedSeasonIndex: seasonIndex,
                                 onSelectSeason: _selectSeason,
-                                onPlay: () async {
-                                  await openPlayer(
-                                    context,
-                                    dramaForSeason(
-                                      drama,
-                                      showSeasons ? seasons[seasonIndex] : null,
-                                    ),
-                                    episodeNumber: episode,
-                                  );
-                                  if (mounted) {
-                                    setState(() {
-                                      _selectedEpisode = null;
-                                      _seasonIndex = -1;
-                                    });
-                                  }
-                                },
+                                onPlay: () => playAt(episode),
                               ),
                             ] else ...<Widget>[
                               _DetailHead(drama: drama),
@@ -245,9 +251,11 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   episodes: episodesAsync.value,
                                   isLoading: episodesAsync.isLoading,
                                   selectedEpisode: episode,
-                                  onSelect: (int episode) => setState(
-                                    () => _selectedEpisode = episode,
-                                  ),
+                                  // 点集号即选中并直接播放，省掉再点「立即播放」。
+                                  onSelect: (int episode) {
+                                    setState(() => _selectedEpisode = episode);
+                                    playAt(episode);
+                                  },
                                   // 季切换并入选集区：一个区域里先选季、再选集。
                                   seasons: showSeasons
                                       ? seasons
@@ -259,24 +267,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   fallbackEpisodes: showSeasons
                                       ? seasons[seasonIndex].episodeCount
                                       : drama.episodes,
-                                  onPlay: () async {
-                                    await openPlayer(
-                                      context,
-                                      dramaForSeason(
-                                        drama,
-                                        showSeasons
-                                            ? seasons[seasonIndex]
-                                            : null,
-                                      ),
-                                      episodeNumber: episode,
-                                    );
-                                    if (mounted) {
-                                      setState(() {
-                                        _selectedEpisode = null;
-                                        _seasonIndex = -1;
-                                      });
-                                    }
-                                  },
+                                  onPlay: () => playAt(episode),
                                 )
                               else
                                 // 详情里的集数要跟当前选中的季一致，
@@ -720,6 +711,16 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (widget.seasons.length > 1) ...<Widget>[
+          // 多季剧用户常不知道季可切换，给一行小字提示。
+          Text(
+            '这部剧有多个季，点击下方季名即可切换',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.2,
+              color: Colors.white.withValues(alpha: 0.48),
+            ),
+          ),
+          const SizedBox(height: 8),
           _SeasonRow(
             seasons: widget.seasons,
             selectedIndex: widget.selectedSeasonIndex,
