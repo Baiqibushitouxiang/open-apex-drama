@@ -40,7 +40,7 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
-# HEIC 回退原型：把纯解码 libheif / libde265 复制到应用目录（随包分发）。
+# HEIC 封面回退：把纯解码 libheif / libde265、heifshim 与 LGPL-3.0 许可复制到应用目录。
 set(HEIC_DLL_DIR "${CMAKE_SOURCE_DIR}/heic_dlls")
 if(EXISTS "${HEIC_DLL_DIR}/heif.dll")
   add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
@@ -48,4 +48,10 @@ if(EXISTS "${HEIC_DLL_DIR}/heif.dll")
       "${HEIC_DLL_DIR}/heif.dll" "${HEIC_DLL_DIR}/libde265.dll"
       "${HEIC_DLL_DIR}/heifshim.dll"
       "$<TARGET_FILE_DIR:${BINARY_NAME}>")
+  if(EXISTS "${HEIC_DLL_DIR}/licenses")
+    add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${HEIC_DLL_DIR}/licenses"
+        "$<TARGET_FILE_DIR:${BINARY_NAME}>/licenses")
+  endif()
 endif()

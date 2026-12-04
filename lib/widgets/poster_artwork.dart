@@ -92,9 +92,9 @@ class _CoverImage extends StatefulWidget {
 class _CoverImageState extends State<_CoverImage> {
   StreamSubscription<File>? _subscription;
   File? _file;
-  // HEIC 回退原型：原解码失败后经 libheif 解出的结果。
   ui.Image? _fallbackImage;
   bool _fallbackStarted = false;
+  int _generation = 0;
 
   @override
   void initState() {
@@ -108,8 +108,9 @@ class _CoverImageState extends State<_CoverImage> {
     // 列表复用同一位置的组件时换成另一部剧，要重新取图。
     if (oldWidget.drama.id != widget.drama.id ||
         oldWidget.drama.coverUrl != widget.drama.coverUrl) {
-      // 新剧的旧图不该沿用上一部的，先收起。
+      // 新剧的旧图与回退状态都不该沿用上一部的，先收起。
       _subscription?.cancel();
+      _resetFallback();
       _file = null;
       _listen();
     }
@@ -117,8 +118,18 @@ class _CoverImageState extends State<_CoverImage> {
 
   @override
   void dispose() {
+    _generation++;
     _subscription?.cancel();
+    _fallbackImage?.dispose();
+    _fallbackImage = null;
     super.dispose();
+  }
+
+  void _resetFallback() {
+    _generation++;
+    _fallbackStarted = false;
+    _fallbackImage?.dispose();
+    _fallbackImage = null;
   }
 
   /// 过期时先出旧图、新图到了再替换；订阅出错只停在这里，
@@ -126,7 +137,10 @@ class _CoverImageState extends State<_CoverImage> {
   void _listen() {
     _subscription = CoverCache.instance.load(widget.drama).listen((File file) {
       if (mounted) {
-        setState(() => _file = file);
+        setState(() {
+          _resetFallback();
+          _file = file;
+        });
       }
     }, onError: (Object error) {});
   }
@@ -137,31 +151,41 @@ class _CoverImageState extends State<_CoverImage> {
       return;
     }
     _fallbackStarted = true;
-    if (!Platform.isWindows || !await fileLooksLikeHeic(file.path)) {
+    final int gen = _generation;
+    if (!isHeicFallbackPlatform() || !await fileLooksLikeHeic(file.path)) {
       return;
     }
-    await _decodeViaLibheif(file);
+    if (!mounted || gen != _generation) {
+      return;
+    }
+    await _decodeViaLibheif(file, gen);
   }
 
   /// 调包内 libheif 解码并转成 [ui.Image]；结果落在 [_fallbackImage]。
-  Future<void> _decodeViaLibheif(File file) async {
+  Future<void> _decodeViaLibheif(File file, int gen) async {
     try {
       final HeicDecodeResult result = await decodeHeicFile(file.path);
-      // 2026-12 起本 SDK 的 decodeImageFromPixels 是回调式：图片经
-      // onImage 吐回，结果落到 [_fallbackImage] 后原地替换。
+      if (!mounted || gen != _generation) {
+        return;
+      }
       ui.decodeImageFromPixels(
         result.rgba,
         result.width,
         result.height,
         ui.PixelFormat.rgba8888,
         (ui.Image image) {
+          if (!mounted || gen != _generation) {
+            image.dispose();
+            return;
+          }
           debugPrint(
             '[heic-fallback] 命中 libheif 包内解码 '
             '(原解码失败后回退) ${result.width}x${result.height}',
           );
-          if (mounted) {
-            setState(() => _fallbackImage = image);
-          }
+          setState(() {
+            _fallbackImage?.dispose();
+            _fallbackImage = image;
+          });
         },
       );
     } catch (error) {
@@ -190,7 +214,7 @@ class _CoverImageState extends State<_CoverImage> {
       fit: BoxFit.cover,
       alignment: Alignment.topCenter,
       // CDN 签名 URL 失效、断网且无缓存、缓存目录不可用：静默回落渐变占位。
-      // HEIC 原型：Windows 上原解码失败且文件确为 HEIC 时，改走包内 libheif。
+      // Windows 上原解码失败且文件确为 HEIC 时，改走包内 libheif。
       errorBuilder: (_, _, _) {
         _scheduleFallback(file);
         return const SizedBox.shrink();

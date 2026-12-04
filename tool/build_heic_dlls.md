@@ -12,7 +12,7 @@
 
 说明：目标机实测的是 pillow-heif 轮子内置的 libheif 1.23.7 / libde265 1.1.3；
 libheif 1.23.7 上游并无此 tag（1.23.2 为当前最新），属 pillow-heif 自行标记。
-本原型用上游 v1.23.2 + libde265 v1.1.3，解码能力与实测样本一致（HEVC/HEIC 静态图）。
+本项目使用上游 v1.23.2 + libde265 v1.1.3，解码能力与实测样本一致（HEVC/HEIC 静态图）。
 
 ## 构建工具链（本机）
 
@@ -50,10 +50,36 @@ cmake --build build-heif --config Release -- /m
 - `build-de265/libde265/Release/libde265.dll`（约 368 KB）
 - `build-heif/libheif/Release/heif.dll`（约 1.4 MB）
 
+## heifshim.dll
+
+Dart 不直接调 `heif.dll`：libheif 的 C API 都按值返回 `heif_error` 结构体，
+Dart FFI 在 Windows AOT（release）下走该 ABI 会访问违例（JIT 下正常）。
+`windows/heic_dlls/heifshim.c` 用 MSVC 把它摊平成 3 个平坦导出函数：
+`heifshim_decode`（返回会话句柄）、`heifshim_copy_rgba`、`heifshim_release`。
+源码随仓库分发，改动接口后按下式重编并替换 DLL（`inc/` 同上，另需 libheif
+构建出的 `heif.lib` 导入库）：
+
+```bat
+call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
+cl /nologo /utf-8 /LD /O2 /I inc heifshim.c /link /DLL /OUT:heifshim.dll build-heif\libheif\Release\heif.lib
+```
+
+`/utf-8` 不能省：源码里有中文注释，MSVC 在中文系统上默认按 GBK 读源文件，
+会错位吞掉换行、把下一行代码并进注释，报出一串与实际代码对不上的
+「未声明的标识符」。
+
+核对产物：`dumpbin /EXPORTS heifshim.dll` 应只有 `heifshim_decode`、
+`heifshim_copy_rgba`、`heifshim_release` 三个导出。
+
+`heif_context_read_from_memory_without_copy` 不拷贝输入：`heifshim_decode`
+返回后到 `heifshim_release` 之前，调用方必须保持输入缓冲区有效（Dart 侧在
+`finally` 里先 `release` 再释放缓冲区）。
+
 ## 依赖核对（dumpbin /DEPENDENTS 实测）
 
 - `heif.dll`：`libde265.dll` + MSVCP140/VCRUNTIME140(_1) + UCRT（api-ms-win-crt-*，系统自带）。
 - `libde265.dll`：仅 MSVC CRT + UCRT。
+- `heifshim.dll`：仅 `heif.dll` + KERNEL32。
 - 无 MinGW 运行时、无 x265/任何编码器依赖；解压即用，不依赖构建机 PATH。
 
 ## 许可

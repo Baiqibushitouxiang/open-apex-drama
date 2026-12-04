@@ -1,8 +1,9 @@
-// HEIC 回退原型专项测试：格式判定 + 封面组件的回退/占位行为。
-// 解码链路（FFI→libheif）依赖随包 DLL，CI 上不可测，由冒烟测试在
-// 本机带样本时覆盖；这里只测纯判定逻辑与 widget 行为。
+// HEIC 封面回退专项测试：格式判定 + 封面组件的回退、复用与资源释放行为。
+// FFI→libheif 链路依赖随包 DLL，这里通过测试注入验证组件生命周期与状态管理。
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +14,44 @@ import 'package:apexduanju/services/heic_fallback.dart';
 import 'package:apexduanju/services/cover_cache.dart';
 import 'package:apexduanju/widgets/poster_artwork.dart';
 
-Uint8List _ftypBox({String major = 'heic', List<String> compat = const []}) {
+Drama _testDrama(String id, {String coverUrl = 'http://example.com/c.heic'}) {
+  return Drama(
+    id: id,
+    title: '测试剧$id',
+    kind: '短剧',
+    category: '短剧',
+    tags: const <String>['短剧'],
+    episodes: 1,
+    rating: 0,
+    viewers: '',
+    description: '',
+    coverColors: paletteFor('测试剧$id'),
+    episodeTitles: const <String>[],
+    coverUrl: coverUrl,
+  );
+}
+
+HeicDecodeResult _rgbaResult(int width, int height) {
+  return HeicDecodeResult(
+    width: width,
+    height: height,
+    rgba: Uint8List(width * height * 4)..fillRange(0, width * height * 4, 255),
+  );
+}
+
+Future<void> _settleRealIo(WidgetTester tester, {int rounds = 8}) async {
+  for (int i = 0; i < rounds; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await tester.pump();
+  }
+}
+
+/// 标准 ftyp 盒：size(4) + 'ftyp'(4) + major_brand(4) + minor_version(4) + 兼容品牌。
+Uint8List _ftypBox({
+  String major = 'heic',
+  List<String> minorVersion = const ['\u0000\u0000\u0000\u0000'],
+  List<String> compat = const [],
+}) {
   final Uint8List b = Uint8List(16 + compat.length * 4);
   final int size = b.length;
   b[0] = (size >> 24) & 0xFF;
@@ -22,8 +60,11 @@ Uint8List _ftypBox({String major = 'heic', List<String> compat = const []}) {
   b[3] = size & 0xFF;
   b.setAll(4, 'ftyp'.codeUnits);
   b.setAll(8, major.codeUnits);
+  for (int i = 0; i < minorVersion.length; i++) {
+    b.setAll(12 + i * 4, minorVersion[i].codeUnits);
+  }
   for (int i = 0; i < compat.length; i++) {
-    b.setAll(12 + i * 4, compat[i].codeUnits);
+    b.setAll(16 + i * 4, compat[i].codeUnits);
   }
   return b;
 }
@@ -46,6 +87,14 @@ void main() {
     test('纯 MP4（isom/mp42，无 HEIF 品牌）不命中', () {
       expect(
         looksLikeHeic(_ftypBox(major: 'isom', compat: ['mp42'])),
+        isFalse,
+      );
+    });
+
+    test('minor_version 字段恰好是品牌字节时不误判', () {
+      // 偏移 12 是 minor_version 而非兼容品牌，不应被当成 heic 命中。
+      expect(
+        looksLikeHeic(_ftypBox(major: 'isom', minorVersion: ['heic'])),
         isFalse,
       );
     });
@@ -135,6 +184,127 @@ void main() {
 
       // 渐变占位仍然存在（GradientArtwork 未被破坏），页面不崩溃。
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('HEIC 回退复用换剧会重置并释放旧 ui.Image，且新剧可再次回退',
+        (WidgetTester tester) async {
+      await tester.runAsync(() async {
+        final int ts = DateTime.now().microsecondsSinceEpoch;
+        final File fileA = File('${Directory.systemTemp.path}/heic_a_$ts.heic');
+        final File fileB = File('${Directory.systemTemp.path}/heic_b_$ts.heic');
+        await fileA.writeAsBytes(_ftypBox(major: 'heic'));
+        await fileB.writeAsBytes(_ftypBox(major: 'heic'));
+
+        final CoverCache originalCache = CoverCache.instance;
+        CoverCache.instance = CoverCache.forTesting(
+          (String url, String key) =>
+              Stream<File>.value(key == 'cover:a' ? fileA : fileB),
+        );
+        heicFallbackPlatformOverride = () => true;
+        heicDecoderOverride = (String path) async =>
+            path == fileA.path ? _rgbaResult(2, 2) : _rgbaResult(4, 3);
+        addTearDown(() {
+          CoverCache.instance = originalCache;
+          heicFallbackPlatformOverride = null;
+          heicDecoderOverride = null;
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox.expand(child: PosterArtwork(drama: _testDrama('a'))),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+
+        final RawImage rawA = tester.widget<RawImage>(find.byType(RawImage));
+        final ui.Image imageA = rawA.image!;
+        expect(imageA.width, 2);
+        expect(imageA.height, 2);
+        expect(imageA.debugDisposed, isFalse);
+
+        // 同位置复用到 B 剧：A 剧的 ui.Image 应被释放，且 B 剧重新走 HEIC 回退。
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox.expand(child: PosterArtwork(drama: _testDrama('b'))),
+            ),
+          ),
+        );
+        expect(imageA.debugDisposed, isTrue);
+        await _settleRealIo(tester);
+
+        final RawImage rawB = tester.widget<RawImage>(find.byType(RawImage));
+        final ui.Image imageB = rawB.image!;
+        expect(imageB.width, 4);
+        expect(imageB.height, 3);
+        expect(imageB.debugDisposed, isFalse);
+
+        // 卸载组件：B 剧的 ui.Image 也应释放。
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(imageB.debugDisposed, isTrue);
+        expect(tester.takeException(), isNull);
+      });
+    });
+
+    testWidgets('换剧前在途的 HEIC 解码晚返回时不会覆盖新剧封面',
+        (WidgetTester tester) async {
+      await tester.runAsync(() async {
+        final int ts = DateTime.now().microsecondsSinceEpoch;
+        final File fileA = File('${Directory.systemTemp.path}/heic_race_a_$ts.heic');
+        final File fileB = File('${Directory.systemTemp.path}/heic_race_b_$ts.heic');
+        await fileA.writeAsBytes(_ftypBox(major: 'heic'));
+        await fileB.writeAsBytes(List<int>.filled(64, 0x00)); // B 为非 HEIC 坏图
+
+        final Completer<HeicDecodeResult> slowDecodeA =
+            Completer<HeicDecodeResult>();
+        final Completer<void> decodeStarted = Completer<void>();
+        final CoverCache originalCache = CoverCache.instance;
+        CoverCache.instance = CoverCache.forTesting(
+          (String url, String key) =>
+              Stream<File>.value(key == 'cover:a' ? fileA : fileB),
+        );
+        heicFallbackPlatformOverride = () => true;
+        heicDecoderOverride = (String path) {
+          if (!decodeStarted.isCompleted) {
+            decodeStarted.complete();
+          }
+          return slowDecodeA.future;
+        };
+        addTearDown(() {
+          CoverCache.instance = originalCache;
+          heicFallbackPlatformOverride = null;
+          heicDecoderOverride = null;
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox.expand(child: PosterArtwork(drama: _testDrama('a'))),
+            ),
+          ),
+        );
+        await _settleRealIo(tester);
+        expect(decodeStarted.isCompleted, isTrue);
+
+        // A 尚未解码完成即切换到 B。
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox.expand(child: PosterArtwork(drama: _testDrama('b'))),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 此时让 A 的延迟解码结果返回，应被丢弃、不能污染 B。
+        slowDecodeA.complete(_rgbaResult(2, 2));
+        await _settleRealIo(tester);
+
+        expect(find.byType(RawImage), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
     });
   });
 }
