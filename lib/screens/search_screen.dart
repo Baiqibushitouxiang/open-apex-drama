@@ -212,7 +212,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final double horizontal = horizontalPagePadding(context);
+    final double horizontal = horizontalFormPadding(context, maxWidth: 920);
     final double contentWidth = pageContentWidth(context);
 
     final List<Widget> bodySlivers = _showResults

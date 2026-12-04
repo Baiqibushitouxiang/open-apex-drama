@@ -42,7 +42,7 @@ class _AboutScreenState extends State<AboutScreen> {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
-    final double horizontal = horizontalPagePadding(context);
+    final double horizontal = horizontalFormPadding(context);
 
     return Scaffold(
       backgroundColor: colors.page,

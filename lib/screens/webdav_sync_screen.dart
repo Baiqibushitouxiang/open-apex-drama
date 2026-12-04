@@ -213,7 +213,7 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
-    final double horizontal = horizontalPagePadding(context);
+    final double horizontal = horizontalFormPadding(context);
     final AsyncValue<WebDavSyncState> asyncState = ref.watch(
       webDavSyncProvider,
     );
