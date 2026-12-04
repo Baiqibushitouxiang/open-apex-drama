@@ -11,8 +11,7 @@ import '../theme/app_colors.dart';
 /// 客户端），移动端（含平板）维持原 720dp 封顶不变。
 double horizontalPagePadding(BuildContext context) {
   final double width = MediaQuery.sizeOf(context).width;
-  final double maxContentWidth =
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux
+  final double maxContentWidth = Platform.isWindows || Platform.isMacOS
       ? 1200
       : AppTokens.maxContentWidth;
   if (width > maxContentWidth + AppTokens.pagePadding * 2) {
