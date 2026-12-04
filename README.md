@@ -1,8 +1,11 @@
-# ApexDrama
+<div align="center">
+  <img src="assets/images/logo-transparent.svg" alt="ApexDrama Logo" width="160">
+  <h1>ApexDrama</h1>
+</div>
 
 第三方短剧客户端，非官方、免登录、免费使用。
 
-![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS-3DDC84?style=for-the-badge)
+[![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS-3DDC84?style=for-the-badge)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
 
 <a href="https://trendshift.io/repositories/367301?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-367301" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/367301/daily?language=Dart" alt="Sxuan-Coder%2Fopen-apex-drama | Trendshift" width="250" height="55"></a>
 
@@ -25,14 +28,15 @@
   </tr>
 </table>
 
-### 桌面端（macOS）
+### 桌面端
 
 <table>
-  <tr><th>首页</th><th>播放页</th><th>榜单</th></tr>
+  <tr><th>首页</th><th>播放页</th><th>榜单</th><th>详情</th></tr>
   <tr>
-    <td><img src="docs/screenshots/macos-home.jpg" width="400"></td>
-    <td><img src="docs/screenshots/macos-player.jpg" width="400"></td>
-    <td><img src="docs/screenshots/macos-rank.jpg" width="400"></td>
+    <td><img src="docs/screenshots/macos-home.jpg" width="300"></td>
+    <td><img src="docs/screenshots/macos-player.jpg" width="300"></td>
+    <td><img src="docs/screenshots/macos-rank.jpg" width="300"></td>
+    <td><img src="docs/screenshots/windows-detail.jpg" width="300"></td>
   </tr>
 </table>
 
