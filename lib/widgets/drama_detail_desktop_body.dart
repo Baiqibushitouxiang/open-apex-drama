@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../models/drama.dart';
@@ -546,7 +545,7 @@ class _RightEpisodePanel extends StatelessWidget {
   }
 }
 
-class _DesktopSeasonBar extends StatelessWidget {
+class _DesktopSeasonBar extends StatefulWidget {
   const _DesktopSeasonBar({
     required this.seasons,
     required this.selectedIndex,
@@ -558,51 +557,257 @@ class _DesktopSeasonBar extends StatelessWidget {
   final ValueChanged<int> onSelect;
 
   @override
+  State<_DesktopSeasonBar> createState() => _DesktopSeasonBarState();
+}
+
+class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
+  bool _expanded = false;
+
+  bool _fitsSingleRow(double maxWidth, TextDirection direction) {
+    double total = 0;
+    for (int i = 0; i < widget.seasons.length; i++) {
+      final TextPainter tp = TextPainter(
+        text: TextSpan(
+          text: widget.seasons[i].title,
+          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+        maxLines: 1,
+        textDirection: direction,
+      )..layout();
+      total += tp.width + 28; // 左右各 14px 内边距
+      if (i > 0) {
+        total += 8;
+      }
+      if (total > maxWidth) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(
-        dragDevices: const <PointerDeviceKind>{
-          PointerDeviceKind.touch,
-          PointerDeviceKind.mouse,
-          PointerDeviceKind.trackpad,
-        },
-      ),
-      child: SizedBox(
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final TextDirection direction = Directionality.of(context);
+        if (_fitsSingleRow(constraints.maxWidth, direction)) {
+          return Row(
+            children: <Widget>[
+              for (int i = 0; i < widget.seasons.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: 8),
+                _seasonChip(i),
+              ],
+            ],
+          );
+        }
+        return _buildCollapsible(context, constraints.maxWidth);
+      },
+    );
+  }
+
+  Widget _seasonChip(int index) {
+    final bool active = index == widget.selectedIndex;
+    return InkWell(
+      onTap: () => widget.onSelect(index),
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
         height: 34,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: seasons.length,
-          separatorBuilder: (BuildContext _, int _) =>
-              const SizedBox(width: 8),
-          itemBuilder: (BuildContext context, int index) {
-            final bool active = index == selectedIndex;
-            return InkWell(
-              onTap: () => onSelect(index),
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(999),
-                  color: active
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.06),
-                ),
-                child: Text(
-                  seasons[index].title,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                    color: active
-                        ? AppTokens.immersiveAccentDeep
-                        : Colors.white.withValues(alpha: 0.75),
-                  ),
-                ),
-              ),
-            );
-          },
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          color: active ? Colors.white : Colors.white.withValues(alpha: 0.06),
+        ),
+        child: Text(
+          widget.seasons[index].title,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active
+                ? AppTokens.immersiveAccentDeep
+                : Colors.white.withValues(alpha: 0.75),
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _buildCollapsible(BuildContext context, double maxWidth) {
+    final AppColors colors = context.colors;
+    final int safeIndex = widget.selectedIndex.clamp(
+      0,
+      widget.seasons.length - 1,
+    );
+    final SeasonInfo current = widget.seasons[safeIndex];
+    final int columns = (maxWidth / 140).floor().clamp(3, 6);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Material(
+          color: Colors.white.withValues(alpha: 0.05),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: Colors.white.withValues(alpha: 0.10),
+              width: 0.8,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.layers_outlined,
+                    size: 16,
+                    color: colors.accentText,
+                  ),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '系列多季',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '共 ${widget.seasons.length} 季',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: colors.accentText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      current.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: Colors.white.withValues(alpha: 0.72),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (_expanded) ...<Widget>[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.03),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.08),
+                width: 0.8,
+              ),
+            ),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: widget.seasons.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                mainAxisExtent: 62,
+              ),
+              itemBuilder: (BuildContext context, int index) {
+                final SeasonInfo item = widget.seasons[index];
+                final bool active = index == safeIndex;
+                return Material(
+                  color: active
+                      ? colors.accentSoft
+                      : Colors.white.withValues(alpha: 0.05),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(
+                      color: active
+                          ? colors.accentSoftBorder
+                          : Colors.white.withValues(alpha: 0.08),
+                      width: 0.8,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      widget.onSelect(index);
+                      setState(() => _expanded = false);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: active
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                              color: active ? colors.accentText : Colors.white,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            active
+                                ? '正在浏览 · 共 ${item.episodeCount} 集'
+                                : '共 ${item.episodeCount} 集',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: active
+                                  ? colors.accentText.withValues(alpha: 0.85)
+                                  : Colors.white.withValues(alpha: 0.52),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
