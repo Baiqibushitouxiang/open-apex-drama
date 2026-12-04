@@ -86,7 +86,7 @@ class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         SizedBox(
-          width: 368,
+          width: 396,
           child: _LeftInfoPanel(
             drama: widget.drama,
             totalCount: _totalCount,

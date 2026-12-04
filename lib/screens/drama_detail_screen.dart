@@ -164,7 +164,12 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                           horizontal,
                           22 + MediaQuery.paddingOf(context).bottom,
                         ),
-                        child: Column(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWide ? 1200 : double.infinity,
+                            ),
+                            child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
                             if (isWide) ...<Widget>[
@@ -316,6 +321,8 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                               ),
                             ],
                           ],
+                        ),
+                          ),
                         ),
                       ),
                     ),
