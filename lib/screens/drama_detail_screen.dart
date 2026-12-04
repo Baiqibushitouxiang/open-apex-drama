@@ -15,6 +15,7 @@ import '../services/drama_share.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_pill_button.dart';
+import '../widgets/drama_detail_desktop_body.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/poster_artwork.dart';
 import '../widgets/section_header.dart';
@@ -97,9 +98,13 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                 seen.lastEpisodeNumber <= episodeCount ? seen.lastEpisodeNumber : 1);
     // 收藏态与追剧页共用同一 store，状态天然联动。
     final bool isFavorite = ref.watch(isFavoriteProvider(drama.id));
-    final double horizontal = horizontalPagePadding(context) < 20
-        ? 20
-        : horizontalPagePadding(context);
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final bool isWide = screenWidth >= 840;
+    final double horizontal = isWide
+        ? 28
+        : (horizontalPagePadding(context) < 20
+              ? 20
+              : horizontalPagePadding(context));
     // 推荐位：聚合数据就绪前用本地 mock 过渡，就绪后换真实推荐。
     // 匿名推荐是通用榜单，标题用服务端给的「更多好剧」而不是「相关推荐」；
     // 类型对齐后可以是「更多漫剧 / 更多电影」，拿不到同类型内容时为空并隐藏。
@@ -162,50 +167,30 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            _DetailHead(drama: drama),
-                            const SizedBox(height: 16),
-                            Text(
-                              drama.description,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                height: 1.7,
-                                color: Colors.white.withValues(alpha: 0.60),
-                              ),
-                            ),
-                            const SizedBox(height: 18),
-                            if (detailAsync.hasError) ...<Widget>[
-                              _DetailErrorRow(onRetry: _retryDetail),
-                              const SizedBox(height: 12),
-                            ],
-                            UnderlineTabs(
-                              labels: const <String>['选集', '详情'],
-                              selectedIndex: _tabIndex,
-                              dense: true,
-                              showDivider: false,
-                              onChanged: (int index) =>
-                                  setState(() => _tabIndex = index),
-                            ),
-                            const SizedBox(height: 14),
-                            if (_tabIndex == 0)
-                              _EpisodeSection(
+                            if (isWide) ...<Widget>[
+                              if (detailAsync.hasError) ...<Widget>[
+                                _DetailErrorRow(onRetry: _retryDetail),
+                                const SizedBox(height: 12),
+                              ],
+                              DramaDetailDesktopBody(
+                                drama: drama,
+                                isFavorite: isFavorite,
+                                onToggleFavorite: () => ref
+                                    .read(favoritesProvider.notifier)
+                                    .toggleFavorite(snapshotFromDrama(drama)),
                                 episodes: episodesAsync.value,
-                                isLoading: episodesAsync.isLoading,
+                                isLoadingEpisodes: episodesAsync.isLoading,
+                                fallbackEpisodes: showSeasons
+                                    ? seasons[seasonIndex].episodeCount
+                                    : drama.episodes,
                                 selectedEpisode: episode,
-                                onSelect: (int episode) =>
-                                    setState(() => _selectedEpisode = episode),
-                                // 季切换并入选集区：一个区域里先选季、再选集。
+                                onSelectEpisode: (int ep) =>
+                                    setState(() => _selectedEpisode = ep),
                                 seasons: showSeasons
                                     ? seasons
                                     : const <SeasonInfo>[],
                                 selectedSeasonIndex: seasonIndex,
                                 onSelectSeason: _selectSeason,
-                                // 分集拉取失败/未返回时用当前季的集数占位，
-                                // 不能回落到整部剧的集数（各季集数不同）。
-                                fallbackEpisodes: showSeasons
-                                    ? seasons[seasonIndex].episodeCount
-                                    : drama.episodes,
                                 onPlay: () async {
                                   await openPlayer(
                                     context,
@@ -222,17 +207,83 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                     });
                                   }
                                 },
-                              )
-                            else
-                              // 详情里的集数要跟当前选中的季一致，
-                              // 不能一直显示整部剧的总集数。
-                              _SynopsisSection(
-                                drama: dramaForSeason(
-                                  drama,
-                                  showSeasons ? seasons[seasonIndex] : null,
-                                ),
-                                payType: detail?.payType ?? 0,
                               ),
+                            ] else ...<Widget>[
+                              _DetailHead(drama: drama),
+                              const SizedBox(height: 16),
+                              Text(
+                                drama.description,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.7,
+                                  color: Colors.white.withValues(alpha: 0.60),
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              if (detailAsync.hasError) ...<Widget>[
+                                _DetailErrorRow(onRetry: _retryDetail),
+                                const SizedBox(height: 12),
+                              ],
+                              UnderlineTabs(
+                                labels: const <String>['选集', '详情'],
+                                selectedIndex: _tabIndex,
+                                dense: true,
+                                showDivider: false,
+                                onChanged: (int index) =>
+                                    setState(() => _tabIndex = index),
+                              ),
+                              const SizedBox(height: 14),
+                              if (_tabIndex == 0)
+                                _EpisodeSection(
+                                  episodes: episodesAsync.value,
+                                  isLoading: episodesAsync.isLoading,
+                                  selectedEpisode: episode,
+                                  onSelect: (int episode) => setState(
+                                    () => _selectedEpisode = episode,
+                                  ),
+                                  // 季切换并入选集区：一个区域里先选季、再选集。
+                                  seasons: showSeasons
+                                      ? seasons
+                                      : const <SeasonInfo>[],
+                                  selectedSeasonIndex: seasonIndex,
+                                  onSelectSeason: _selectSeason,
+                                  // 分集拉取失败/未返回时用当前季的集数占位，
+                                  // 不能回落到整部剧的集数（各季集数不同）。
+                                  fallbackEpisodes: showSeasons
+                                      ? seasons[seasonIndex].episodeCount
+                                      : drama.episodes,
+                                  onPlay: () async {
+                                    await openPlayer(
+                                      context,
+                                      dramaForSeason(
+                                        drama,
+                                        showSeasons
+                                            ? seasons[seasonIndex]
+                                            : null,
+                                      ),
+                                      episodeNumber: episode,
+                                    );
+                                    if (mounted) {
+                                      setState(() {
+                                        _selectedEpisode = null;
+                                        _seasonIndex = -1;
+                                      });
+                                    }
+                                  },
+                                )
+                              else
+                                // 详情里的集数要跟当前选中的季一致，
+                                // 不能一直显示整部剧的总集数。
+                                _SynopsisSection(
+                                  drama: dramaForSeason(
+                                    drama,
+                                    showSeasons ? seasons[seasonIndex] : null,
+                                  ),
+                                  payType: detail?.payType ?? 0,
+                                ),
+                            ],
                             if (related.isNotEmpty) ...<Widget>[
                               const SizedBox(height: 26),
                               SectionHeader(

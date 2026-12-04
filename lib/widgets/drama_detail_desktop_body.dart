@@ -1,0 +1,607 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+
+import '../models/drama.dart';
+import '../models/playback.dart';
+import '../models/series_detail.dart';
+import '../theme/app_colors.dart';
+import 'app_pill_button.dart';
+import 'poster_artwork.dart';
+
+/// 桌面端 / 宽屏详情页双栏主体（宽度 >= 840px 时启用）。
+///
+/// 统一服务 Windows / macOS / Linux 及平板横屏；所有数据与状态由
+/// `DramaDetailScreen` 持有，本组件只负责宽屏排版与分集区间切换。
+class DramaDetailDesktopBody extends StatefulWidget {
+  const DramaDetailDesktopBody({
+    super.key,
+    required this.drama,
+    required this.isFavorite,
+    required this.onToggleFavorite,
+    required this.episodes,
+    required this.isLoadingEpisodes,
+    required this.fallbackEpisodes,
+    required this.selectedEpisode,
+    required this.onSelectEpisode,
+    required this.seasons,
+    required this.selectedSeasonIndex,
+    required this.onSelectSeason,
+    required this.onPlay,
+  });
+
+  final Drama drama;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
+  final List<EpisodeInfo>? episodes;
+  final bool isLoadingEpisodes;
+  final int fallbackEpisodes;
+  final int selectedEpisode;
+  final ValueChanged<int> onSelectEpisode;
+  final List<SeasonInfo> seasons;
+  final int selectedSeasonIndex;
+  final ValueChanged<int> onSelectSeason;
+  final VoidCallback onPlay;
+
+  @override
+  State<DramaDetailDesktopBody> createState() => _DramaDetailDesktopBodyState();
+}
+
+class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
+  static const int _pageSize = 30;
+
+  int _rangeIndex = 0;
+  bool _synopsisExpanded = false;
+
+  int get _totalCount {
+    final List<EpisodeInfo>? list = widget.episodes;
+    if (list != null && list.isNotEmpty) {
+      return list.length;
+    }
+    return widget.fallbackEpisodes;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncRangeToEpisode(widget.selectedEpisode);
+  }
+
+  @override
+  void didUpdateWidget(covariant DramaDetailDesktopBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedSeasonIndex != widget.selectedSeasonIndex ||
+        oldWidget.drama.id != widget.drama.id) {
+      _syncRangeToEpisode(widget.selectedEpisode);
+    }
+  }
+
+  void _syncRangeToEpisode(int ep) {
+    final int safe = ep < 1 ? 1 : ep;
+    _rangeIndex = (safe - 1) ~/ _pageSize;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SizedBox(
+          width: 368,
+          child: _LeftInfoPanel(
+            drama: widget.drama,
+            totalCount: _totalCount,
+            selectedEpisode: widget.selectedEpisode,
+            isFavorite: widget.isFavorite,
+            onToggleFavorite: widget.onToggleFavorite,
+            onPlay: widget.onPlay,
+            synopsisExpanded: _synopsisExpanded,
+            onToggleSynopsis: () =>
+                setState(() => _synopsisExpanded = !_synopsisExpanded),
+          ),
+        ),
+        const SizedBox(width: 28),
+        Expanded(
+          child: _RightEpisodePanel(
+            totalCount: _totalCount,
+            isLoading: widget.isLoadingEpisodes,
+            selectedEpisode: widget.selectedEpisode,
+            rangeIndex: _rangeIndex,
+            pageSize: _pageSize,
+            seasons: widget.seasons,
+            selectedSeasonIndex: widget.selectedSeasonIndex,
+            onSelectSeason: widget.onSelectSeason,
+            onSelectRange: (int idx) => setState(() => _rangeIndex = idx),
+            onLocateCurrent: () =>
+                setState(() => _syncRangeToEpisode(widget.selectedEpisode)),
+            onSelectEpisode: widget.onSelectEpisode,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LeftInfoPanel extends StatelessWidget {
+  const _LeftInfoPanel({
+    required this.drama,
+    required this.totalCount,
+    required this.selectedEpisode,
+    required this.isFavorite,
+    required this.onToggleFavorite,
+    required this.onPlay,
+    required this.synopsisExpanded,
+    required this.onToggleSynopsis,
+  });
+
+  final Drama drama;
+  final int totalCount;
+  final int selectedEpisode;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
+  final VoidCallback onPlay;
+  final bool synopsisExpanded;
+  final VoidCallback onToggleSynopsis;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppColors colors = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                width: 126,
+                height: 176,
+                child: PosterArtwork(
+                  drama: drama,
+                  variant: PosterVariant.full,
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    drama.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 21,
+                      height: 1.3,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (drama.tags.isNotEmpty)
+                    _metaLine(drama.tags.join(' · '), highlight: true),
+                  _metaLine(
+                    '${drama.category} · 共 $totalCount 集'
+                    '${drama.kind.isNotEmpty ? ' · ${drama.kind}' : ''}',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: AppPillButton(
+                label: '播放 · 第 $selectedEpisode 集',
+                icon: Icons.play_arrow_rounded,
+                onPressed: totalCount > 0 ? onPlay : null,
+                height: 44,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                expand: true,
+              ),
+            ),
+            const SizedBox(width: 10),
+            _FavoritePill(isFavorite: isFavorite, onTap: onToggleFavorite),
+          ],
+        ),
+        if (drama.description.trim().isNotEmpty) ...<Widget>[
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.04),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.08),
+                width: 0.8,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  drama.description,
+                  maxLines: synopsisExpanded ? null : 4,
+                  overflow: synopsisExpanded
+                      ? TextOverflow.visible
+                      : TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.65,
+                    color: Colors.white.withValues(alpha: 0.66),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: onToggleSynopsis,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: colors.accentText,
+                    ),
+                    child: Text(
+                      synopsisExpanded ? '收起简介' : '展开简介',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _metaLine(String text, {bool highlight = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 12.5,
+          height: 1.4,
+          color: highlight
+              ? Colors.white.withValues(alpha: 0.86)
+              : Colors.white.withValues(alpha: 0.56),
+        ),
+      ),
+    );
+  }
+}
+
+class _FavoritePill extends StatelessWidget {
+  const _FavoritePill({required this.isFavorite, required this.onTap});
+
+  final bool isFavorite;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppColors colors = context.colors;
+    return Material(
+      color: isFavorite
+          ? colors.accentSoft
+          : Colors.white.withValues(alpha: 0.06),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: BorderSide(
+          color: isFavorite
+              ? colors.accentSoftBorder
+              : Colors.white.withValues(alpha: 0.12),
+          width: 0.9,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 44,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+                  size: 18,
+                  color: isFavorite ? colors.accentText : Colors.white,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  isFavorite ? '已追剧' : '追剧',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: isFavorite ? colors.accentText : Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RightEpisodePanel extends StatelessWidget {
+  const _RightEpisodePanel({
+    required this.totalCount,
+    required this.isLoading,
+    required this.selectedEpisode,
+    required this.rangeIndex,
+    required this.pageSize,
+    required this.seasons,
+    required this.selectedSeasonIndex,
+    required this.onSelectSeason,
+    required this.onSelectRange,
+    required this.onLocateCurrent,
+    required this.onSelectEpisode,
+  });
+
+  final int totalCount;
+  final bool isLoading;
+  final int selectedEpisode;
+  final int rangeIndex;
+  final int pageSize;
+  final List<SeasonInfo> seasons;
+  final int selectedSeasonIndex;
+  final ValueChanged<int> onSelectSeason;
+  final ValueChanged<int> onSelectRange;
+  final VoidCallback onLocateCurrent;
+  final ValueChanged<int> onSelectEpisode;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppColors colors = context.colors;
+    final int rangeCount = totalCount <= 0
+        ? 0
+        : ((totalCount - 1) ~/ pageSize) + 1;
+    final int safeRange = rangeCount == 0
+        ? 0
+        : rangeIndex.clamp(0, rangeCount - 1);
+    final int startEp = safeRange * pageSize + 1;
+    final int endEp = totalCount <= 0
+        ? 0
+        : ((safeRange + 1) * pageSize).clamp(1, totalCount);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.08),
+          width: 0.8,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Text(
+                '选集',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                totalCount > 0 ? '共 $totalCount 集 · 当前第 $selectedEpisode 集' : '暂未开播',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Colors.white.withValues(alpha: 0.56),
+                ),
+              ),
+              const Spacer(),
+              if (rangeCount > 1)
+                TextButton(
+                  onPressed: onLocateCurrent,
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.accentText,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('定位当前', style: TextStyle(fontSize: 12.5)),
+                ),
+            ],
+          ),
+          if (seasons.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            _DesktopSeasonBar(
+              seasons: seasons,
+              selectedIndex: selectedSeasonIndex,
+              onSelect: onSelectSeason,
+            ),
+          ],
+          if (rangeCount > 1) ...<Widget>[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: List<Widget>.generate(rangeCount, (int idx) {
+                final int s = idx * pageSize + 1;
+                final int e = ((idx + 1) * pageSize).clamp(1, totalCount);
+                final bool active = idx == safeRange;
+                return InkWell(
+                  onTap: () => onSelectRange(idx),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      color: active ? colors.accentSoft : Colors.transparent,
+                      border: Border.all(
+                        color: active
+                            ? colors.accentSoftBorder
+                            : Colors.white.withValues(alpha: 0.14),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Text(
+                      '$s-$e',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                        color: active
+                            ? colors.accentText
+                            : Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ],
+          const SizedBox(height: 16),
+          if (isLoading && totalCount <= 0)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (totalCount <= 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Text(
+                  '该季暂未开播',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Colors.white.withValues(alpha: 0.55),
+                  ),
+                ),
+              ),
+            )
+          else
+            LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final int columns = (constraints.maxWidth / 76)
+                    .floor()
+                    .clamp(5, 8);
+                final int count = endEp - startEp + 1;
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: count,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    mainAxisExtent: 42,
+                  ),
+                  itemBuilder: (BuildContext context, int i) {
+                    final int ep = startEp + i;
+                    final bool active = ep == selectedEpisode;
+                    return Material(
+                      color: active
+                          ? AppTokens.immersiveAccentDeep
+                          : Colors.white.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => onSelectEpisode(ep),
+                        child: Center(
+                          child: Text(
+                            '$ep',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: active
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: active
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopSeasonBar extends StatelessWidget {
+  const _DesktopSeasonBar({
+    required this.seasons,
+    required this.selectedIndex,
+    required this.onSelect,
+  });
+
+  final List<SeasonInfo> seasons;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(
+        dragDevices: const <PointerDeviceKind>{
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.trackpad,
+        },
+      ),
+      child: SizedBox(
+        height: 34,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: seasons.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (BuildContext context, int index) {
+            final bool active = index == selectedIndex;
+            return InkWell(
+              onTap: () => onSelect(index),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: active
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.06),
+                ),
+                child: Text(
+                  seasons[index].title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active
+                        ? AppTokens.immersiveAccentDeep
+                        : Colors.white.withValues(alpha: 0.75),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
