@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/drama.dart';
 import '../theme/app_colors.dart';
+import '../utils/season_badge.dart';
 import 'poster_artwork.dart';
 
 class DramaCard extends StatelessWidget {
@@ -10,11 +11,16 @@ class DramaCard extends StatelessWidget {
     required this.drama,
     required this.onTap,
     this.showBadge = true,
+    this.showSeasonBadge = false,
   });
 
   final Drama drama;
   final VoidCallback onTap;
   final bool showBadge;
+
+  /// 从剧名正则识别「第N季」并显示在左上角；只在搜索结果开启，
+  /// 避免首页等处误标。
+  final bool showSeasonBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -23,6 +29,16 @@ class DramaCard extends StatelessWidget {
     final String metaLine = drama.rating > 0
         ? '${drama.ratingLabel}分 · ${drama.category}'
         : drama.category;
+    // 季号角标只在开启时识别；识别到后替代服务端 badge，避免左上角挤两个标。
+    final String? seasonBadge = showSeasonBadge
+        ? seasonBadgeFromTitle(drama.title)
+        : null;
+    final String? topLeftBadge = seasonBadge ?? drama.badge;
+    // 多季剧左下角直接标「共X季N集」，右下角的「共X季」不再重复展示。
+    final bool multiSeason = drama.seasonCount > 1;
+    final String episodeBadge = multiSeason
+        ? '共${drama.seasonCount}季${drama.episodes}集'
+        : '全${drama.episodes}集';
     return Semantics(
       button: true,
       label: '${drama.title}，${drama.metaLabel}'
@@ -50,12 +66,12 @@ class DramaCard extends StatelessWidget {
                     fit: StackFit.expand,
                     children: <Widget>[
                       PosterArtwork(drama: drama),
-                      if (showBadge && drama.badge != null)
+                      if (showBadge && topLeftBadge != null)
                         Positioned(
                           top: 7,
                           left: 7,
                           child: _Tag(
-                            label: drama.badge!,
+                            label: topLeftBadge,
                             background: colors.brandStrong,
                             foreground: colors.onBrand,
                           ),
@@ -66,20 +82,9 @@ class DramaCard extends StatelessWidget {
                           left: 7,
                           bottom: 7,
                           child: _Tag(
-                            label: '全${drama.episodes}集',
+                            label: episodeBadge,
                             background: Colors.black.withValues(alpha: 0.52),
                             foreground: Colors.white.withValues(alpha: 0.92),
-                          ),
-                        ),
-                      // 多季剧在卡片上直接标总季数，避免用户以为只搜到一季。
-                      if (showBadge && drama.seasonCount > 1)
-                        Positioned(
-                          right: 7,
-                          bottom: 7,
-                          child: _Tag(
-                            label: '共${drama.seasonCount}季',
-                            background: colors.brandStrong,
-                            foreground: colors.onBrand,
                           ),
                         ),
                     ],

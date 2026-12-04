@@ -694,6 +694,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             final Drama drama = items[index];
             return DramaCard(
               drama: drama,
+              showSeasonBadge: true,
               onTap: () => openDramaDetail(context, drama),
             );
           },
