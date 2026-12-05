@@ -150,7 +150,10 @@ extension _PlayerScreenCast on _PlayerScreenState {
     // 设备停完之前 `_cast` 一直留着：这段时间本地进度不许写历史，
     // 本地播放入口也继续转给投屏会话。
     _cast = null;
-    controller.dispose();
+    // 等设备回话的这几秒里用户可能已经退出了播放页（dispose 里销毁过一次）。
+    if (!controller.disposed) {
+      controller.dispose();
+    }
     _recordCastProgress(CastProgress(
       episode: last.episode,
       position: last.position,
