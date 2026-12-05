@@ -30,13 +30,18 @@ class DramaCard extends StatelessWidget {
         ? '${drama.ratingLabel}分 · ${drama.category}'
         : drama.category;
     // 季号角标只在开启且确属多季合集时识别：单季剧没有季号可言，
-    // 不跑正则，也避免把「全3季」这类总季数误当季号；识别到后
+    // 不跑正则，也避免把「全3季」这类总季数误当季号。多季判定优先用
+    // 精确季数；只有详情标记（isMultiSeason）时也能识别季号——
+    // 「猜你喜欢」条目不花额度探测季数，靠标记兜底。识别到后
     // 替代服务端 badge，避免左上角挤两个标。
     final bool multiSeason = drama.seasonCount > 1;
+    final bool seasonMarked =
+        multiSeason || drama.isMultiSeason;
     final String? seasonBadge =
-        showSeasonBadge && multiSeason ? seasonBadgeFromTitle(drama.title) : null;
+        showSeasonBadge && seasonMarked ? seasonBadgeFromTitle(drama.title) : null;
     final String? topLeftBadge = seasonBadge ?? drama.badge;
-    // 多季剧左下角直接标「共X季N集」，右下角的「共X季」不再重复展示。
+    // 左下角要拿到真实总季数才合并成「共X季N集」；只有多季标记、
+    // 未知季数时维持「全N集」，不显示含糊的季数。
     final String episodeBadge = multiSeason
         ? '共${drama.seasonCount}季${drama.episodes}集'
         : '全${drama.episodes}集';
