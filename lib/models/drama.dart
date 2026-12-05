@@ -17,6 +17,7 @@ class Drama {
     this.coverUrl = '',
     this.badge,
     this.seasonCount = 0,
+    this.isMultiSeason = false,
   });
 
   final String id;
@@ -44,6 +45,10 @@ class Drama {
 
   /// 所属合集的总季数；0/1 表示单季，卡片上不显示季数角标。
   final int seasonCount;
+
+  /// 详情批量接口标记的多季合集；搜索结果季数未探测时也能用它
+  /// 开启剧名季号角标（无需额外的 seasons() 请求）。
+  final bool isMultiSeason;
 
   String get ratingLabel => rating.toStringAsFixed(1);
 
