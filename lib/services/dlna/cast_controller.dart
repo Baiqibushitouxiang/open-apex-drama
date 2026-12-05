@@ -61,6 +61,12 @@ class CastController extends ChangeNotifier {
   int _ticks = 0;
   int _failures = 0;
 
+  /// 轮询重入保护：设备卡顿时单次轮询可能跑十几秒，不能每秒再叠一个。
+  bool _polling = false;
+
+  /// 回源错误连续出现的轮数：只出现一次的瞬断不打扰用户。
+  int _upstreamErrorTicks = 0;
+
   /// 启动序号：换集 / 停止后，旧集的异步结果一律丢弃。
   int _generation = 0;
   bool _disposed = false;
@@ -107,10 +113,11 @@ class CastController extends ChangeNotifier {
     int episode, {
     Duration position = Duration.zero,
     Duration? duration,
+    bool fresh = false,
   }) async {
     final CastQueue? queue = _queue;
     final DlnaDevice? device = _device;
-    if (queue == null || device == null || _busy && episode == _episode) {
+    if (queue == null || device == null || _busy) {
       return;
     }
     final int generation = ++_generation;
@@ -126,7 +133,7 @@ class CastController extends ChangeNotifier {
     _errorMessage = '';
     _notify();
     try {
-      final CastMedia? media = await queue.load(episode);
+      final CastMedia? media = await queue.load(episode, fresh: fresh);
       if (_stale(generation)) {
         return;
       }
@@ -145,6 +152,9 @@ class CastController extends ChangeNotifier {
         await _proxy.stop();
         return;
       }
+      // 换集 / 重试都换一个控制端：旧的那份要关掉，否则每个都占着一条到
+      // 设备的连接池，连播多少集就漏多少个。
+      _transport?.close();
       final CastTransport transport = _transportFactory(device);
       _transport = transport;
       await transport.setAvTransportUri(
@@ -152,8 +162,12 @@ class CastController extends ChangeNotifier {
         title: _title,
         mime: media.mime,
       );
+      // 期间被停止：不能再往设备发播放指令（地址对应的代理已经关了）。
+      if (_stale(generation)) {
+        return;
+      }
       await transport.play();
-      if (position > Duration.zero) {
+      if (position > Duration.zero && !_stale(generation)) {
         await _seekWhenPlaying(transport, position, generation);
       }
       if (_stale(generation)) {
@@ -172,14 +186,15 @@ class CastController extends ChangeNotifier {
     }
   }
 
+
   Future<void> next() => canNext ? playEpisode(_episode + 1) : Future<void>.value();
 
   Future<void> previous() =>
       canPrevious ? playEpisode(_episode - 1) : Future<void>.value();
 
-  /// 失败后原地重试（地址过期、结构一时取不到等）。
+  /// 失败后原地重试：强制重新解析，否则拿到的还是那个已过期的地址。
   Future<void> retry() => _phase == CastPhase.error
-      ? playEpisode(_episode, position: _position)
+      ? playEpisode(_episode, position: _position, fresh: true)
       : Future<void>.value();
 
   Future<void> pause() async {
@@ -210,13 +225,24 @@ class CastController extends ChangeNotifier {
   }
 
   /// 停止投屏，返回设备上最后停在第几集的什么位置（宿主据此接回本地播放）。
+  ///
+  /// 一进来就作废在途的起播与轮询：否则「读位置」的这几秒里轮询可能
+  /// 判定播完并连播下一集，用户点了结束，设备上却开始播新的一集。
+  /// 设备只要被下发过地址（非 idle）就要发 Stop——包括还在连接的那几秒，
+  /// 否则代理关掉后设备仍停在播放态，对着一个已断流的地址。
   Future<({int episode, Duration position})> stop() async {
+    ++_generation;
+    _pollTimer?.cancel();
     final CastTransport? transport = _transport;
-    if (transport != null && (_phase == CastPhase.casting || _phase == CastPhase.ended)) {
-      try {
-        _position = await transport.position() ?? _position;
-      } catch (_) {
-        // 设备已离线：沿用最后一次轮询到的位置。
+    final bool wasPlaying =
+        _phase == CastPhase.casting || _phase == CastPhase.ended;
+    if (transport != null) {
+      if (wasPlaying) {
+        try {
+          _position = await transport.position() ?? _position;
+        } catch (_) {
+          // 设备已离线：沿用最后一次轮询到的位置。
+        }
       }
       try {
         await transport.stop();
@@ -282,8 +308,8 @@ class CastController extends ChangeNotifier {
     _pollTimer?.cancel();
     final CastTransport? transport = _transport;
     _transport = null;
-    if (transport != null && _phase != CastPhase.error) {
-      // 关闭页面即停止设备上的播放。必须等停止请求发完再关客户端，否则命令会被中断。
+    if (transport != null) {
+      // 关闭页面即停止设备上的播放（出错时设备往往也还在播，同样要停）。必须等停止请求发完再关客户端，否则命令会被中断。
       unawaited(
         transport.stop().catchError((Object _) {}).whenComplete(transport.close),
       );

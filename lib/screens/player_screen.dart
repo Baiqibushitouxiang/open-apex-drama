@@ -1110,8 +1110,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     final int positionSeconds = player.state.position.inSeconds;
     final int durationSeconds = player.state.duration.inSeconds;
-    if (_cast?.isCasting == true) {
-      // 投屏期间本地暂停，进度以电视侧上报为准，不拿本地冻结的位置覆盖历史。
+    if (_cast != null) {
+      // 投屏会话存在期间（含已播完 / 出错），进度以电视侧上报为准；
+      // 本地播放器停在投屏前那一刻，拿它的位置写历史会把记录冲回去。
       return;
     }
     if (positionSeconds <= 0 && (!force || durationSeconds <= 0)) {

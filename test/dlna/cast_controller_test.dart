@@ -1,6 +1,8 @@
 import 'package:apexduanju/services/dlna/cast_controller.dart';
 import 'package:apexduanju/services/dlna/cast_media.dart';
 import 'package:apexduanju/services/dlna/cast_proxy.dart';
+import 'dart:async';
+
 import 'package:apexduanju/services/dlna/cast_queue.dart';
 import 'package:apexduanju/services/dlna/dlna_control.dart';
 import 'package:apexduanju/services/dlna/dlna_description.dart';
@@ -11,6 +13,12 @@ import 'package:flutter_test/flutter_test.dart';
 class _FakeTransport implements CastTransport {
   final List<String> calls = <String>[];
   String state = 'PLAYING';
+
+  /// 不为 null 时 play() 会挂到它完成，用来模拟「连接途中」。
+  Completer<void>? gate;
+
+  /// 下一次 play() 抛错，用来模拟启动失败。
+  bool failNextPlay = false;
   Duration current = Duration.zero;
   int stateChecks = 0;
 
@@ -20,7 +28,14 @@ class _FakeTransport implements CastTransport {
   }
 
   @override
-  Future<void> play() async => calls.add('play');
+  Future<void> play() async {
+    calls.add('play');
+    if (failNextPlay) {
+      failNextPlay = false;
+      throw const DlnaException('设备拒绝播放');
+    }
+    await gate?.future;
+  }
 
   @override
   Future<void> pause() async {
@@ -88,7 +103,7 @@ void main() {
         device: device,
         queue: CastQueue(
           episodeCount: 2,
-          load: (int ep) async {
+          load: (int ep, {bool fresh = false}) async {
             loaded.add(ep);
             return CastMedia(
               upstream: Uri.parse('http://example.invalid/$ep.mp4'),
@@ -126,6 +141,73 @@ void main() {
     });
   });
 
+  group('CastController 停止与重试', () {
+    test('连接途中结束投屏：给设备发 Stop，之后不再补发播放 / 跳转', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+      );
+      transport.gate = Completer<void>();
+      final Future<void> starting = controller.start(
+        device: device,
+        userAgent: 'UA',
+        episode: 1,
+        startAt: const Duration(seconds: 30),
+        queue: CastQueue(
+          episodeCount: 1,
+          load: (int _, {bool fresh = false}) async => CastMedia(
+            upstream: Uri.parse('http://example.invalid/1.mp4'),
+          ),
+          title: (int _) => '第1集',
+          onProgress: (_) {},
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(transport.calls, contains('play'));
+      await controller.stop();
+      expect(transport.calls, contains('stop'));
+      // 被挂起的 play() 这才返回：不能再去 Seek 或进入播放态。
+      transport.gate!.complete();
+      await starting;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(transport.calls.where((String c) => c.startsWith('seek')), isEmpty);
+      expect(controller.phase, CastPhase.idle);
+    });
+
+    test('失败后重试会强制重新解析；出错时销毁仍会给设备发 Stop', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<bool> freshFlags = <bool>[];
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+      );
+      transport.failNextPlay = true;
+      await controller.start(
+        device: device,
+        userAgent: 'UA',
+        episode: 1,
+        queue: CastQueue(
+          episodeCount: 1,
+          load: (int _, {bool fresh = false}) async {
+            freshFlags.add(fresh);
+            return CastMedia(upstream: Uri.parse('http://example.invalid/1.mp4'));
+          },
+          title: (int _) => '第1集',
+          onProgress: (_) {},
+        ),
+      );
+      expect(controller.phase, CastPhase.error);
+      expect(freshFlags, <bool>[false]);
+
+      await controller.retry();
+      expect(freshFlags, <bool>[false, true]);
+      controller.dispose();
+      expect(transport.calls.last, isNot('close'));
+      expect(transport.calls, contains('stop'));
+    });
+  });
+
   group('CastController 播完判定', () {
     test('设备一直报播放中但进度越过时长，也算播完并连播', () async {
       final _FakeTransport transport = _FakeTransport();
@@ -140,7 +222,7 @@ void main() {
         device: device,
         queue: CastQueue(
           episodeCount: 2,
-          load: (int ep) async => CastMedia(
+          load: (int ep, {bool fresh = false}) async => CastMedia(
             upstream: Uri.parse('http://example.invalid/$ep.mp4'),
             duration: const Duration(seconds: 60),
           ),

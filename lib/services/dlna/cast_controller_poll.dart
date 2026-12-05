@@ -27,9 +27,10 @@ extension on CastController {
 
   Future<void> _poll() async {
     final CastTransport? transport = _transport;
-    if (transport == null || _busy || _phase != CastPhase.casting) {
+    if (transport == null || _busy || _polling || _phase != CastPhase.casting) {
       return;
     }
+    _polling = true;
     final String state;
     try {
       state = await transport.transportState();
@@ -44,12 +45,18 @@ extension on CastController {
         _notify();
       }
       return;
+    } finally {
+      _polling = false;
     }
     if (_busy || _phase != CastPhase.casting) {
       return;
     }
     _failures = 0;
-    _errorMessage = _proxy.lastError ?? '';
+    // 设备拖动进度时会主动掐断一次连接，回源侧看到的是一次瞬断：
+    // 连续两轮都报错才当作「地址已过期」提示出来。
+    _upstreamErrorTicks = _proxy.lastError == null ? 0 : _upstreamErrorTicks + 1;
+    _errorMessage =
+        _proxy.lastError != null && _upstreamErrorTicks >= 2 ? _proxy.lastError! : '';
     // 进度越过本集时长也算播完：有的设备播完不报「停止」（会循环播放的
     // 电视、测试接收器），只靠状态判定会永远连不上下一集。留 1 秒余量，
     // 防止服务端给的时长比实际略短而掐掉片尾。

@@ -43,6 +43,10 @@ class _CastControlSheet extends StatefulWidget {
 class _CastControlSheetState extends State<_CastControlSheet> {
   double? _draggingSeconds;
 
+  /// 结束 / 换设备只响应第一次点击：停止要等设备回话，可能挂十几秒，
+  /// 再点一次会多 pop 一层，把播放页也关掉。
+  bool _leaving = false;
+
   String _phaseLabel(CastController c) => switch (c.phase) {
         CastPhase.connecting => '正在连接设备…',
         CastPhase.casting => c.playing ? '正在播放' : '已暂停',
@@ -50,6 +54,18 @@ class _CastControlSheetState extends State<_CastControlSheet> {
         CastPhase.error => '投屏异常',
         CastPhase.idle => '已停止',
       };
+
+  /// 关掉面板再执行 [action]：面板退场动画期间按钮还能被点中，
+  /// 只放行第一次。
+  Future<void> _leave(Future<void> Function() action) async {
+    if (_leaving) {
+      return;
+    }
+    setState(() => _leaving = true);
+    final NavigatorState nav = Navigator.of(context);
+    nav.pop();
+    await action();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -237,10 +253,9 @@ class _CastControlSheetState extends State<_CastControlSheet> {
           children: <Widget>[
             if (widget.onSwitchDevice != null) ...<Widget>[
               TextButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  widget.onSwitchDevice!();
-                },
+                onPressed: _leaving
+                    ? null
+                    : () => _leave(() async => widget.onSwitchDevice?.call()),
                 style: TextButton.styleFrom(
                   foregroundColor: Colors.white.withValues(alpha: 0.78),
                 ),
@@ -249,13 +264,7 @@ class _CastControlSheetState extends State<_CastControlSheet> {
               const SizedBox(width: 12),
             ],
             FilledButton.tonal(
-              onPressed: () async {
-                final NavigatorState nav = Navigator.of(context);
-                await widget.onStop();
-                if (nav.mounted) {
-                  nav.pop();
-                }
-              },
+              onPressed: _leaving ? null : () => _leave(widget.onStop),
               child: const Text('结束投屏'),
             ),
           ],

@@ -33,10 +33,13 @@ extension on CastProxyServer {
       await out.close();
       return;
     }
+    // 整个文件的请求不带 Range：规范允许服务器对 Range 请求回 200（整份），
+    // 而回源侧只认 206；全量本来就是要整份，直接按普通请求拿。
+    final bool whole = range.start == 0 && range.end == layout.total - 1;
     final HttpClientResponse response = await _openUpstream(
       CastProxyServer._candidates(media),
-      'bytes=${range.start}-${range.end}',
-      requirePartial: true,
+      whole ? null : 'bytes=${range.start}-${range.end}',
+      requirePartial: !whole,
     );
     int offset = range.start;
     await for (final List<int> chunk in response) {

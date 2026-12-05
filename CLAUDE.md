@@ -137,8 +137,14 @@ Android / Windows / macOS 默认展示入口（`player_screen` 顶栏 cast 按�
   再对每个样本做 AES-128-CTR（`aes_ctr.dart`，纯 Dart）。文件长度与偏移不变，电视按普通 MP4 读。
   改播放链路时不要绕过 `SdkPlaybackRepository` 的解析缓存——投屏换集同样走
   `resolveForPlayback`，当前集直接复用 `_bundle`。
-- 只支持单文件流：`bytevc2`、分段 DASH（独立音轨）、加密 HLS 都会被 `pickCastStream` 排除；
+- 只支持单文件 MP4：`bytevc2`、分段 DASH（独立音轨）、HLS（明文与加密）都会被
+  `pickCastStream` 排除——本机代理只转发一路字节流，不改写播放列表也不代理分片。
   明文优先于加密、同档位 H.264 优先于其他编码（老电视常只硬解 H.264）。
+- `CastController.stop()` 一进来就作废在途的起播与轮询，并且只要给设备下发过地址就发 Stop
+  （包括还在连接的那几秒）；重试必须 `fresh: true` 重新取址。改这几处前先看
+  `cast_controller.dart` 里 `stop` / `playEpisode` 的注释。
+- Windows 首次投屏会弹系统防火墙授权框（本机要监听局域网端口），用户点「取消」的表现是
+  电视一直加载。Android 只需要 `INTERNET` 权限：SSDP 回包是单播，不用组播锁。
 - 本机出口地址用「往电视方向发 UDP 包」问路由表（`resolveLanHost`），不要按网卡名猜：
   多网卡（VPN / VMware / 有线 + 无线）时会选错网段。
 - 局域网 HTTP（描述文档、SOAP）必须走 `lan_http.dart` 的直连客户端（`findProxy` 固定

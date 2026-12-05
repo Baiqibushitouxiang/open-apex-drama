@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:apexduanju/services/dlna/cenc/cenc_layout.dart';
@@ -46,6 +47,32 @@ void main() {
         }
       });
     }
+
+    test('moov 直接子级的 pssh 也被改成 free', () {
+      final int mediaOffset = cencTestFile(key, null).media;
+      // 夹具本身会带上 pssh 后再算偏移，所以两次调用的 moovTail 必须一致。
+      List<int> tail() => <int>[...box('pssh', <int>[0, 0, 0, 32])];
+      final int withTail = cencTestFile(key, null, moovTail: tail()).media;
+      final Uint8List file = cencTestFile(
+        key,
+        null,
+        chunkOffsets: <int>[withTail, withTail + 73 + 8],
+        moovTail: tail(),
+      ).file;
+      final Mp4Box moovBox =
+          mp4Boxes(file, 0, file.length).firstWhere((Mp4Box b) => b.type == 'moov');
+      final CencLayout layout = CencLayout.parse(
+        Uint8List.fromList(file.sublist(moovBox.start, moovBox.end)),
+        moovBox.start,
+        file.length,
+        key,
+      );
+      final Uint8List output = Uint8List.fromList(file);
+      layout.apply(0, output);
+      final String header = latin1.decode(output.sublist(0, withTail));
+      expect(header, isNot(contains('pssh')));
+      expect(mediaOffset, lessThan(withTail));
+    });
 
     test('密钥长度不对时给出明确错误', () {
       final Uint8List file = cencTestFile(key, null).file;

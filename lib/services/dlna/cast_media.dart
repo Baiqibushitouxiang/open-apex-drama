@@ -6,7 +6,6 @@ class CastMedia {
     required this.upstream,
     this.backupUpstream,
     this.contentKeyHex = '',
-    this.hls = false,
     this.duration = Duration.zero,
   });
 
@@ -18,37 +17,34 @@ class CastMedia {
 
   /// CENC 内容密钥（小写十六进制）；明文流为空。
   final String contentKeyHex;
-  final bool hls;
 
   bool get encrypted => contentKeyHex.isNotEmpty;
 
-  String get extension => hls ? 'm3u8' : 'mp4';
+  String get extension => 'mp4';
 
-  String get mime => hls ? 'application/vnd.apple.mpegurl' : 'video/mp4';
+  String get mime => 'video/mp4';
 
 }
 
-/// 电视端能播的流：有地址、本机可解码、不是独立音轨的分段流。
+/// 电视端能播的流：有地址、本机可解码、单文件、不是独立音轨的分段流。
 ///
-/// 加密流还要求拿到了密钥且是单文件 CENC（加密的 HLS 是另一种方案，
-/// 本机代理不解密，电视也解不了）。
+/// 只支持单文件 MP4：HLS 的播放列表要改写分片地址、分片也要经本机代理，
+/// 而本机代理目前只转发一路字节流，明文 HLS 和加密 HLS 都投不了。
+/// 加密流还要求拿到了密钥且是 CENC。
 StreamInfo? castableStream(StreamInfo stream, PlaybackBundle bundle) {
-  if (stream.url.isEmpty || stream.undecodable || stream.dash) {
+  if (stream.url.isEmpty || stream.undecodable || stream.dash || stream.hls) {
     return null;
   }
   if (!stream.protected) {
     return stream;
   }
   final bool cenc = stream.encryption.isEmpty || stream.encryption == 'cenc-aes-ctr';
-  if (stream.hls || !cenc || !bundle.hasKey) {
-    return null;
-  }
-  return stream;
+  return cenc && bundle.hasKey ? stream : null;
 }
 
 /// 挑选投屏用的一路：沿用用户选定的清晰度，其次对电视最友好的排序——
-/// 明文优先于加密、单文件优先于 HLS、同档位下 H.264 优先于其他编码
-/// （老电视往往只硬解 H.264），最后才比分辨率。
+/// 明文优先于加密，同档位下 H.264 优先于其他编码（老电视往往只硬解
+/// H.264），最后才比分辨率。
 StreamInfo? pickCastStream(PlaybackBundle bundle, {String? preferred}) {
   final List<StreamInfo> candidates = <StreamInfo>[
     for (final StreamInfo s in bundle.streams)
@@ -65,7 +61,7 @@ StreamInfo? pickCastStream(PlaybackBundle bundle, {String? preferred}) {
     }
   }
   candidates.sort((StreamInfo a, StreamInfo b) {
-    int rank(StreamInfo s) => (s.protected ? 2 : 0) + (s.hls ? 1 : 0);
+    int rank(StreamInfo s) => s.protected ? 1 : 0;
     final int byProtection = rank(a).compareTo(rank(b));
     if (byProtection != 0) {
       return byProtection;
@@ -96,7 +92,6 @@ CastMedia? castMediaFor(PlaybackBundle bundle, {String? preferred}) {
     upstream: upstream,
     backupUpstream: backup,
     contentKeyHex: stream.protected ? bundle.contentKeyHex : '',
-    hls: stream.hls,
     duration: Duration(seconds: bundle.durationSeconds),
   );
 }

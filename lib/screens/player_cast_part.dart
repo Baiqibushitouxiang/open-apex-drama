@@ -22,13 +22,19 @@ extension _PlayerScreenCast on _PlayerScreenState {
 
   Future<void> _startCast(DlnaDevice device) async {
     final CastController? previous = _cast;
+    // 「换一台设备」时本地播放器停在投屏前那一刻，要从设备上当前的进度接着投。
+    final Duration castPosition = previous?.position ?? Duration.zero;
+    final Duration castDuration = previous?.duration ?? Duration.zero;
     if (previous != null) {
       previous.dispose();
       _cast = null;
     }
     final Player? player = _player;
-    final Duration startAt = player?.state.position ?? Duration.zero;
-    final Duration duration = player?.state.duration ?? Duration.zero;
+    final Duration startAt =
+        castPosition > Duration.zero ? castPosition : player?.state.position ?? Duration.zero;
+    final Duration duration = castDuration > Duration.zero
+        ? castDuration
+        : player?.state.duration ?? Duration.zero;
     _castLocalWasPlaying = player?.state.playing ?? false;
     // 先暂停本地播放，避免手机 / 电脑和电视同时出声。
     try {
@@ -66,19 +72,16 @@ extension _PlayerScreenCast on _PlayerScreenState {
       context,
       controller,
       onStop: () => _stopCast(resumeLocal: true),
-      onSwitchDevice: () => unawaited(_pickAndStartCast()),
+      onSwitchDevice: _pickAndStartCast,
     );
     if (mounted) {
       _rebuildForCast();
     }
   }
 
-  /// 为投屏解析第 [number] 集的媒体：当前集且已有缓存时直接复用，省一次解析额度。
-  Future<CastMedia?> _loadCastEpisode(int number) async {
-    final PlaybackBundle? current = _bundle;
-    if (number == _episode && current != null) {
-      return castMediaFor(current, preferred: _preferredDefinition);
-    }
+  /// 为投屏解析第 [number] 集的媒体：当前集且已有缓存时直接复用，省一次
+  /// 解析额度。[fresh] 为 true（地址已过期后的重试）时作废缓存重新取址。
+  Future<CastMedia?> _loadCastEpisode(int number, {bool fresh = false}) async {
     final PlaybackRepository repo = ref.read(playbackRepositoryProvider);
     List<EpisodeInfo> episodes = _episodes;
     if (episodes.isEmpty) {
@@ -93,8 +96,20 @@ extension _PlayerScreenCast on _PlayerScreenState {
     if (episode == null) {
       return null;
     }
-    final PlaybackBundle bundle = await repo.resolveForPlayback(episode.id);
-    return castMediaFor(bundle, preferred: _preferredDefinition);
+    final PlaybackBundle? current = _bundle;
+    final bool reusable = !fresh && number == _episode && current != null;
+    if (fresh) {
+      repo.invalidate(episode.id);
+    }
+    try {
+      final PlaybackBundle bundle =
+          reusable ? current : await repo.resolveForPlayback(episode.id);
+      return castMediaFor(bundle, preferred: _preferredDefinition);
+    } on ApiException catch (error) {
+      // 解析失败的原因（额度、下架、需登录）要原样告诉用户，
+      // 不能落成「请检查 Wi-Fi」。
+      throw StateError(error.userMessage);
+    }
   }
 
   void _recordCastProgress(CastProgress progress) {

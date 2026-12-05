@@ -47,6 +47,10 @@ class CastProxyServer {
   /// 最近一次回源失败的原因；成功一次后清空。控制端据此提示用户。
   String? lastError;
 
+  /// 启动序号：[start] 途中有多个 await，[stop] 可能插在中间。每一步回来
+  /// 都对一下序号，对不上就把自己刚开的监听关掉，不留下没人管的端口。
+  int _session = 0;
+
   bool get isRunning => _server != null;
 
   /// 启动转发并返回可交给电视的本地地址。
@@ -60,8 +64,12 @@ class CastProxyServer {
     String? towardHost,
   }) async {
     await stop();
+    final int session = _session;
     final String? host =
         await (addressResolver?.call() ?? resolveLanHost(towardHost));
+    if (session != _session) {
+      throw StateError('投屏已取消');
+    }
     if (host == null) {
       throw StateError('未连接到局域网，请先连接与电视相同的 Wi-Fi');
     }
@@ -81,6 +89,9 @@ class CastProxyServer {
           key: _decodeKey(media.contentKeyHex),
         );
       }
+      if (session != _session) {
+        throw StateError('投屏已取消');
+      }
       final HttpServer server =
           await HttpServer.bind(InternetAddress.anyIPv4, 0);
       _server = server;
@@ -97,6 +108,7 @@ class CastProxyServer {
   }
 
   Future<void> stop() async {
+    ++_session;
     _token = null;
     _media = null;
     _layout = null;
@@ -181,7 +193,13 @@ class CastProxyServer {
     }
     // 电视中途断开：关掉上游，不影响下一次请求。
     final StreamSubscription<List<int>> subscription = response.listen(
-      out.add,
+      (List<int> chunk) {
+        try {
+          out.add(chunk);
+        } catch (_) {
+          // 设备中途断开：响应已关闭，关掉上游即可（见下方 out.done）。
+        }
+      },
       onError: (Object error) {
         lastError = '转发中断：$error';
         unawaited(out.close().catchError((Object _) {}));

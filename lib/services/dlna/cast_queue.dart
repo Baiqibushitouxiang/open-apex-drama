@@ -41,7 +41,10 @@ class CastQueue {
   final bool autoAdvance;
 
   /// 解析第 N 集；返回 null 表示这一集投不了（没有电视能播的流）。
-  final Future<CastMedia?> Function(int episode) load;
+  ///
+  /// [fresh] 为 true 时必须重新向服务端取址（地址已过期后的重试），
+  /// 不能复用之前缓存的结果。
+  final Future<CastMedia?> Function(int episode, {bool fresh}) load;
   final String Function(int episode) title;
   final void Function(CastProgress progress) onProgress;
 }

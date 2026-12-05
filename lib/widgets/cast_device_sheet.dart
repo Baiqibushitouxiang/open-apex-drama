@@ -56,6 +56,9 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
   List<DlnaDevice> _devices = const <DlnaDevice>[];
   String _error = '';
 
+  /// 已经选中过设备：弹层退场动画期间再点一次不能多 pop 一层。
+  bool _picked = false;
+
   @override
   void initState() {
     super.initState();
@@ -213,74 +216,78 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
       );
     }
     if (_error.isNotEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
-        child: Text(
-          _error,
-          style: const TextStyle(
-            fontSize: 12.5,
-            height: 1.5,
-            color: AppTokens.immersiveAccentBright,
-          ),
-        ),
-      );
+      return _message(_error, AppTokens.immersiveAccentBright, 18);
     }
     if (_devices.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(18, 6, 18, 20),
-        child: Text(
-          widget.canDiscover
-              ? '未找到可投屏设备。请确认与电视在同一 Wi-Fi 且已开启 DLNA / 投屏，或点右上角「手动添加」输入电视 IP。'
-              : '还没有已添加的电视。点右上角「手动添加」输入电视的局域网 IP 即可开始投屏。',
-          style: const TextStyle(
-            fontSize: 12.5,
-            height: 1.6,
-            color: AppTokens.immersiveTextTertiary,
-          ),
-        ),
+      return _message(
+        widget.canDiscover
+            ? '未找到可投屏设备。请确认与电视在同一 Wi-Fi 且已开启 DLNA / 投屏，或点右上角「手动添加」输入电视 IP。'
+            : '还没有已添加的电视。点右上角「手动添加」输入电视的局域网 IP 即可开始投屏。',
+        AppTokens.immersiveTextTertiary,
+        20,
       );
     }
-    return Flexible(
-      child: ListView.builder(
-        shrinkWrap: true,
-        padding: const EdgeInsets.only(bottom: 8),
-        itemCount: _devices.length,
-        itemBuilder: (BuildContext context, int index) {
-          final DlnaDevice device = _devices[index];
-          return ListTile(
-            leading: const Icon(Icons.tv_rounded, color: Colors.white),
-            title: Text(
-              device.name,
+    return _buildList();
+  }
+
+  Widget _message(String text, Color color, double bottom) => Padding(
+        padding: EdgeInsets.fromLTRB(18, 6, 18, bottom),
+        child: Text(
+          text,
+          style: TextStyle(fontSize: 12.5, height: 1.6, color: color),
+        ),
+      );
+
+  Widget _buildList() => Flexible(
+        child: ListView.builder(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 8),
+          itemCount: _devices.length,
+          itemBuilder: (BuildContext context, int index) =>
+              _buildRow(_devices[index]),
+        ),
+      );
+
+  Widget _buildRow(DlnaDevice device) {
+    final String detail =
+        device.subtitle.isEmpty ? device.location.host : device.subtitle;
+    return ListTile(
+      leading: const Icon(Icons.tv_rounded, color: Colors.white),
+      title: Text(
+        device.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 14, color: Colors.white),
+      ),
+      subtitle: detail.isEmpty && !device.manual
+          ? null
+          : Text(
+              detail,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 14, color: Colors.white),
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: AppTokens.immersiveTextTertiary,
+              ),
             ),
-            subtitle: device.subtitle.isEmpty && !device.manual
-                ? null
-                : Text(
-                    device.subtitle.isEmpty ? device.location.host : device.subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: AppTokens.immersiveTextTertiary,
-                    ),
-                  ),
-            trailing: device.manual
-                ? IconButton(
-                    tooltip: '移除',
-                    onPressed: () => unawaited(_removeSaved(device)),
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 18,
-                      color: Colors.white.withValues(alpha: 0.54),
-                    ),
-                  )
-                : null,
-            onTap: () => Navigator.of(context).pop(device),
-          );
-        },
-      ),
+      trailing: device.manual
+          ? IconButton(
+              tooltip: '移除',
+              onPressed: () => unawaited(_removeSaved(device)),
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                size: 18,
+                color: Colors.white.withValues(alpha: 0.54),
+              ),
+            )
+          : null,
+      onTap: () {
+        if (_picked) {
+          return;
+        }
+        _picked = true;
+        Navigator.of(context).pop(device);
+      },
     );
   }
 }

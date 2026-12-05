@@ -10,6 +10,9 @@ import 'package:apexduanju/services/dlna/cenc/aes_ctr.dart';
   List<int> key,
   List<List<int>>? spans, {
   List<int> chunkOffsets = const <int>[0, 0],
+
+  /// 追加在 moov 直接子级的多余盒子（例如 pssh）。
+  List<int> moovTail = const <int>[],
 }) {
   const List<int> sizes = <int>[40, 33, 50];
   const List<int> gap = <int>[1, 2, 3, 4, 5, 6, 7, 8];
@@ -65,7 +68,7 @@ import 'package:apexduanju/services/dlna/cenc/aes_ctr.dart';
   ]);
   final List<int> head = <int>[
     ...box('ftyp', 'isom'.codeUnits),
-    ...box('moov', box('trak', box('mdia', box('minf', stbl)))),
+    ...box('moov', <int>[...box('trak', box('mdia', box('minf', stbl))), ...moovTail]),
   ];
   final int media = head.length + 8;
   final int first = sizes[0] + sizes[1];

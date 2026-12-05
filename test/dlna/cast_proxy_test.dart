@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/services/dlna/cast_media.dart';
 import 'package:apexduanju/services/dlna/cast_proxy.dart';
+import 'package:apexduanju/services/dlna/mp4_range.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'cenc_test_support.dart';
@@ -139,6 +140,95 @@ void main() {
     });
   });
 
+  group('CastProxyServer（明文流）', () {
+    late HttpServer upstream;
+    late CastProxyServer proxy;
+    const String body = '0123456789abcdef';
+    String? seenRange;
+    String? seenAgent;
+
+    setUp(() async {
+      upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((HttpRequest request) async {
+        final HttpResponse out = request.response;
+        out.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+        final String? range = request.headers.value(HttpHeaders.rangeHeader);
+        seenRange = range;
+        seenAgent = request.headers.value(HttpHeaders.userAgentHeader);
+        if (range == 'bytes=2-4') {
+          out.statusCode = HttpStatus.partialContent;
+          out.headers.set(HttpHeaders.contentRangeHeader, 'bytes 2-4/16');
+          out.write(body.substring(2, 5));
+        } else {
+          out.write(body);
+        }
+        await out.close();
+      });
+      proxy = CastProxyServer(addressResolver: () async => '127.0.0.1');
+    });
+
+    tearDown(() async {
+      await proxy.stop();
+      await upstream.close(force: true);
+    });
+
+    Future<HttpClientResponse> get(String url, {String? range}) async {
+      final HttpClient client = HttpClient();
+      final HttpClientRequest req = await client.getUrl(Uri.parse(url));
+      if (range != null) {
+        req.headers.set(HttpHeaders.rangeHeader, range);
+      }
+      final HttpClientResponse res = await req.close();
+      res.drain<void>().ignore();
+      return res;
+    }
+
+    test('原样透传字节与 Range，并注入 UA', () async {
+      final String url = await proxy.start(
+        media: CastMedia(upstream: Uri.parse('http://127.0.0.1:${upstream.port}/v.mp4')),
+        userAgent: 'RelayAgent/1.0',
+      );
+      final HttpClientResponse res = await get(url, range: 'bytes=2-4');
+      expect(res.statusCode, HttpStatus.partialContent);
+      expect(res.headers.value(HttpHeaders.contentRangeHeader), 'bytes 2-4/16');
+      expect(seenRange, 'bytes=2-4');
+      expect(seenAgent, 'RelayAgent/1.0');
+    });
+
+    test('主地址连不上时回退到备用地址', () async {
+      // 先找一个确定没人监听的端口当「已失效的主地址」。
+      final ServerSocket probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final int deadPort = probe.port;
+      await probe.close();
+      final String url = await proxy.start(
+        media: CastMedia(
+          upstream: Uri.parse('http://127.0.0.1:$deadPort/v.mp4'),
+          backupUpstream: Uri.parse('http://127.0.0.1:${upstream.port}/v.mp4'),
+        ),
+        userAgent: 'RelayAgent/1.0',
+      );
+      final HttpClientResponse res = await get(url);
+      expect(res.statusCode, HttpStatus.ok);
+      expect(proxy.lastError, isNull);
+    });
+  });
+
+  group('Range 请求头解析', () {
+    test('常见写法与非法写法', () {
+      expect(parseRangeHeader(null, 100), (start: 0, end: 99, valid: true));
+      expect(parseRangeHeader('', 100), (start: 0, end: 99, valid: true));
+      expect(parseRangeHeader('bytes=0-', 100), (start: 0, end: 99, valid: true));
+      expect(parseRangeHeader('bytes=10-19', 100), (start: 10, end: 19, valid: true));
+      expect(parseRangeHeader('bytes=90-500', 100), (start: 90, end: 99, valid: true));
+      expect(parseRangeHeader('bytes=-10', 100), (start: 90, end: 99, valid: true));
+      expect(parseRangeHeader('bytes=-500', 100), (start: 0, end: 99, valid: true));
+      expect(parseRangeHeader('bytes=100-', 100).valid, isFalse);
+      expect(parseRangeHeader('bytes=5-1', 100).valid, isFalse);
+      expect(parseRangeHeader('bytes=0-1,5-9', 100).valid, isFalse);
+      expect(parseRangeHeader('items=0-1', 100).valid, isFalse);
+    });
+  });
+
   group('选流策略', () {
     test('排除 bytevc2 与分段 DASH，明文优先于加密，同档 H.264 优先', () {
       const PlaybackBundle bundle = PlaybackBundle(
@@ -153,6 +243,19 @@ void main() {
       );
       expect(pickCastStream(bundle)?.url, 'https://a/4');
       expect(pickCastStream(bundle, preferred: '1080p')?.url, 'https://a/3');
+    });
+
+    test('HLS（明文或加密）都不投：代理不转发分片，投上去必然失败', () {
+      const PlaybackBundle bundle = PlaybackBundle(
+        episodeId: '1',
+        contentKeyHex: '00112233445566778899aabbccddeeff',
+        streams: <StreamInfo>[
+          StreamInfo(definition: '1080p', url: 'https://a/hls', backupUrl: '', codec: 'h264', height: 1080, hls: true),
+          StreamInfo(definition: '720p', url: 'https://a/enc-hls', backupUrl: '', codec: 'h264', height: 720, hls: true, protected: true, encryption: 'cenc-aes-ctr'),
+        ],
+      );
+      expect(pickCastStream(bundle), isNull);
+      expect(castMediaFor(bundle), isNull);
     });
   });
 }

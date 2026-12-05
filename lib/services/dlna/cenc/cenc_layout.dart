@@ -188,8 +188,14 @@ class CencLayout {
         blankType(moov, box.start + 4);
       }
     }
+    // pssh（系统 DRM 的头信息）按规范是 moov 的直接子盒，不在样本条目里。
+    for (final Mp4Box box in mp4Boxes(moov, 8, moov.length)) {
+      if (box.type == 'pssh') {
+        blankType(moov, box.start + 4);
+      }
+    }
     for (final Mp4Box box in mp4Boxes(moov, from, entry.end)) {
-      if (box.type == 'sinf' || box.type == 'pssh') {
+      if (box.type == 'sinf') {
         blankType(moov, box.start + 4);
       }
     }
