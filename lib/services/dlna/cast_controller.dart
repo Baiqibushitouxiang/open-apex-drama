@@ -178,26 +178,6 @@ class CastController extends ChangeNotifier {
     }
   }
 
-  /// 把地址交给设备并起播；每一步回来都确认没有被作废——被停止之后设备
-  /// 对应的代理已经关了，不能再让它开始播或跳转。
-  Future<void> _launchOnDevice(
-    CastTransport transport,
-    String url,
-    String mime,
-    Duration position,
-    int generation,
-  ) async {
-    await transport.setAvTransportUri(uri: url, title: _title, mime: mime);
-    if (_stale(generation)) {
-      return;
-    }
-    await transport.play();
-    if (_stale(generation) || position <= Duration.zero) {
-      return;
-    }
-    await _seekWhenPlaying(transport, position, generation);
-  }
-
   Future<void> next() => canNext ? playEpisode(_episode + 1) : Future<void>.value();
 
   Future<void> previous() =>
@@ -239,26 +219,6 @@ class CastController extends ChangeNotifier {
     _position = target;
     _notify();
     await _send((CastTransport t) => t.seek(target));
-  }
-
-  /// 发一条控制指令。失败只在「这条指令还属于当前会话」时才算数：换集后
-  /// 上一集那条挂起的暂停 / 拖动才失败，是意料之中的，不能把新一集打成出错。
-  Future<void> _send(Future<void> Function(CastTransport transport) command) async {
-    if (_phase != CastPhase.casting || _busy) {
-      return;
-    }
-    final CastTransport? transport = _transport;
-    if (transport == null) {
-      return;
-    }
-    final int generation = _generation;
-    try {
-      await command(transport);
-    } catch (error) {
-      if (_current(generation, transport)) {
-        _fail(error);
-      }
-    }
   }
 
   /// 停止投屏，返回设备上最后停在第几集的什么位置（宿主据此接回本地播放）。
