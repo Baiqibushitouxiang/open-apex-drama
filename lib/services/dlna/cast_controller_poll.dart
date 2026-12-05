@@ -43,14 +43,6 @@ extension on CastController {
 
   bool _stale(int generation) => _disposed || generation != _generation;
 
-  Future<void> _control(Future<void> Function() action) async {
-    try {
-      await action();
-    } catch (error) {
-      _fail(error);
-    }
-  }
-
   void _startPolling() {
     if (_disposed) {
       return;
@@ -169,14 +161,22 @@ extension on CastController {
     final bool ended = _duration > Duration.zero &&
         _position >= _duration - const Duration(seconds: 8);
     _report(completed: ended);
+    _completedEpisode = ended;
     if (ended) {
       _position = _duration;
     }
     if (ended && queue.autoAdvance && _episode < queue.episodeCount) {
       unawaited(playEpisode(_episode + 1));
-    } else {
-      _phase = CastPhase.ended;
+      return;
     }
+    // 没播完就停了，而且本机这边回源一直在报错：是地址失效把设备断流了，
+    // 不是用户在设备上按了停止。转成出错态——保留当前位置，面板给「重试」
+    // （重新取址续播）。
+    if (!ended && _upstreamErrorTicks >= 2 && _proxy.lastError != null) {
+      _fail(StateError(_proxy.lastError!));
+      return;
+    }
+    _phase = CastPhase.ended;
   }
 
   void _report({required bool completed}) {

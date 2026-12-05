@@ -67,6 +67,13 @@ class CastController extends ChangeNotifier {
   /// 回源错误连续出现的轮数：只出现一次的瞬断不打扰用户。
   int _upstreamErrorTicks = 0;
 
+  /// 进行中的停止：等设备回话的这几秒里不再接受新的播放会话，
+  /// 重复调用 [stop] 复用同一个 Future。
+  Future<({int episode, Duration position})>? _stopping;
+
+  /// 当前这集在设备上已经播完（区别于「中途被停」）。
+  bool _completedEpisode = false;
+
   /// 启动序号：换集 / 停止后，旧集的异步结果一律丢弃。
   int _generation = 0;
   bool _disposed = false;
@@ -84,11 +91,16 @@ class CastController extends ChangeNotifier {
   bool get isCasting =>
       _phase == CastPhase.connecting || _phase == CastPhase.casting;
 
-  bool get canSeek => _phase == CastPhase.casting && _duration > Duration.zero;
+  bool get canSeek =>
+      _phase == CastPhase.casting && !_busy && _duration > Duration.zero;
 
-  bool get canPrevious => _queue != null && _episode > 1 && !_busy;
+  /// 切集入口只在设备上正在播（或已停在本集）时有效：停止之后会话已结束。
+  bool get _episodeControlsLive =>
+      _queue != null && !_busy && (_phase == CastPhase.casting || _phase == CastPhase.ended);
 
-  bool get canNext => _queue != null && _episode < _queue!.episodeCount && !_busy;
+  bool get canPrevious => _episodeControlsLive && _episode > 1;
+
+  bool get canNext => _episodeControlsLive && _episode < _queue!.episodeCount;
 
   /// 连接 [device] 并从第 [episode] 集的 [startAt] 处开始播。
   ///
@@ -204,22 +216,20 @@ class CastController extends ChangeNotifier {
       ? playEpisode(_episode, position: _position, fresh: true)
       : Future<void>.value();
 
-  Future<void> pause() async {
-    if (_phase != CastPhase.casting) {
-      return;
-    }
-    await _control(() => _transport!.pause());
-  }
+  Future<void> pause() => _send((CastTransport t) => t.pause());
 
+  /// 播完后再点播放：这集已经到头就从头再来；中途被停（比如在电视遥控器
+  /// 上按了停止、或回源断流）就从停下的位置重新取址续播。
   Future<void> resume() async {
-    if (_phase != CastPhase.casting && _phase != CastPhase.ended) {
+    if (_phase == CastPhase.ended && !_busy) {
+      await playEpisode(
+        _episode,
+        position: _completedEpisode ? Duration.zero : _position,
+        fresh: true,
+      );
       return;
     }
-    if (_phase == CastPhase.ended) {
-      await playEpisode(_episode);
-      return;
-    }
-    await _control(() => _transport!.play());
+    await _send((CastTransport t) => t.play());
   }
 
   Future<void> seek(Duration target) async {
@@ -228,21 +238,49 @@ class CastController extends ChangeNotifier {
     }
     _position = target;
     _notify();
-    await _control(() => _transport!.seek(target));
+    await _send((CastTransport t) => t.seek(target));
+  }
+
+  /// 发一条控制指令。失败只在「这条指令还属于当前会话」时才算数：换集后
+  /// 上一集那条挂起的暂停 / 拖动才失败，是意料之中的，不能把新一集打成出错。
+  Future<void> _send(Future<void> Function(CastTransport transport) command) async {
+    if (_phase != CastPhase.casting || _busy) {
+      return;
+    }
+    final CastTransport? transport = _transport;
+    if (transport == null) {
+      return;
+    }
+    final int generation = _generation;
+    try {
+      await command(transport);
+    } catch (error) {
+      if (_current(generation, transport)) {
+        _fail(error);
+      }
+    }
   }
 
   /// 停止投屏，返回设备上最后停在第几集的什么位置（宿主据此接回本地播放）。
   ///
-  /// 一进来就作废在途的起播与轮询：否则「读位置」的这几秒里轮询可能
-  /// 判定播完并连播下一集，用户点了结束，设备上却开始播新的一集。
-  /// 设备只要被下发过地址（非 idle）就要发 Stop——包括还在连接的那几秒，
-  /// 否则代理关掉后设备仍停在播放态，对着一个已断流的地址。
-  Future<({int episode, Duration position})> stop() async {
+  /// 一进来就作废在途的起播、轮询与控制指令，并冻结会话（切集 / 重试 /
+  /// 重新加载都不再响应）：等设备回话的这几秒里如果又起了新的一集，最后
+  /// 的清理会把新会话的代理和控制端一并关掉。设备只要被下发过地址就要发
+  /// Stop——包括还在连接的那几秒，否则代理关掉后设备仍停在播放态，对着
+  /// 一个已断流的地址。重复调用复用同一次停止。
+  Future<({int episode, Duration position})> stop() {
+    return _stopping ??= _stop().whenComplete(() => _stopping = null);
+  }
+
+  Future<({int episode, Duration position})> _stop() async {
     ++_generation;
     _pollTimer?.cancel();
     final CastTransport? transport = _transport;
     final bool wasPlaying =
         _phase == CastPhase.casting || _phase == CastPhase.ended;
+    _busy = true;
+    _phase = CastPhase.idle;
+    _notify();
     if (transport != null) {
       if (wasPlaying) {
         try {
@@ -258,7 +296,6 @@ class CastController extends ChangeNotifier {
       }
     }
     await _reset();
-    _phase = CastPhase.idle;
     _notify();
     return (episode: _episode, position: _position);
   }

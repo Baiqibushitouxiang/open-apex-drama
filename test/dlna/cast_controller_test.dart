@@ -20,6 +20,10 @@ class _FakeTransport implements CastTransport {
   /// 不为 null 时 transportState() 会挂到它完成，模拟「设备回话很慢」。
   Completer<void>? stateGate;
 
+  /// 分别让 stop() / pause() 挂到各自完成；暂停挂起结束后抛错。
+  Completer<void>? stopGate;
+  Completer<void>? pauseGate;
+
   /// 下一次 play() 抛错，用来模拟启动失败。
   bool failNextPlay = false;
   Duration current = Duration.zero;
@@ -44,12 +48,18 @@ class _FakeTransport implements CastTransport {
   Future<void> pause() async {
     state = 'PAUSED_PLAYBACK';
     calls.add('pause');
+    if (pauseGate != null) {
+      await pauseGate!.future;
+      pauseGate = null;
+      throw const DlnaException('暂停指令超时');
+    }
   }
 
   @override
   Future<void> stop() async {
     state = 'STOPPED';
     calls.add('stop');
+    await stopGate?.future;
   }
 
   @override
@@ -256,6 +266,113 @@ void main() {
       expect(controller.phase, CastPhase.idle);
       expect(transport.calls.where((String c) => c.contains('SetUri') || c == 'play').length,
           lessThanOrEqualTo(2));
+    });
+  });
+
+  group('CastController 停止窗口与晚到的控制指令', () {
+    Future<CastController> casting(
+      _FakeTransport transport,
+      List<int> loaded,
+    ) async {
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+      await controller.start(
+        device: device,
+        userAgent: 'UA',
+        episode: 1,
+        duration: const Duration(seconds: 60),
+        queue: CastQueue(
+          episodeCount: 3,
+          load: (int ep, {bool fresh = false}) async {
+            loaded.add(ep);
+            return CastMedia(upstream: Uri.parse('http://example.invalid/$ep.mp4'));
+          },
+          title: (int ep) => '第$ep集',
+          onProgress: (_) {},
+        ),
+      );
+      return controller;
+    }
+
+    test('停止还在等设备回话时点下一集无效；重复停止复用同一次', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<int> loaded = <int>[];
+      final CastController controller = await casting(transport, loaded);
+      transport.stopGate = Completer<void>();
+      final Future<({int episode, Duration position})> first = controller.stop();
+      final Future<({int episode, Duration position})> second = controller.stop();
+      expect(identical(first, second), isTrue);
+      await controller.next();
+      await controller.reload();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(loaded, <int>[1], reason: '停止期间不能起新的一集');
+      expect(transport.calls.where((String c) => c == 'stop').length, 1);
+      transport.stopGate!.complete();
+      await first;
+      expect(controller.phase, CastPhase.idle);
+      expect(controller.canNext, isFalse);
+    });
+
+    test('上一集挂起的暂停请求晚到失败，不能把新一集打成出错', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<int> loaded = <int>[];
+      final CastController controller = await casting(transport, loaded);
+      transport.pauseGate = Completer<void>();
+      final Future<void> pausing = controller.pause();
+      await controller.next();
+      expect(controller.episode, 2);
+      transport.pauseGate!.complete();
+      await pausing;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(controller.phase, CastPhase.casting);
+      expect(controller.errorMessage, isEmpty);
+    });
+
+    test('回源断流让设备中途停住：转出错态，重试从原位置重新取址', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<int> loaded = <int>[];
+      final List<bool> freshFlags = <bool>[];
+      final _StubProxy proxy = _StubProxy();
+      final CastController controller = CastController(
+        proxy: proxy,
+        transportFactory: (_) => transport,
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+      await controller.start(
+        device: device,
+        userAgent: 'UA',
+        episode: 1,
+        duration: const Duration(seconds: 60),
+        queue: CastQueue(
+          episodeCount: 3,
+          load: (int ep, {bool fresh = false}) async {
+            loaded.add(ep);
+            freshFlags.add(fresh);
+            return CastMedia(upstream: Uri.parse('http://example.invalid/$ep.mp4'));
+          },
+          title: (int ep) => '第$ep集',
+          onProgress: (_) {},
+        ),
+      );
+      proxy.lastError = '视频地址已过期，请结束投屏后重新开始';
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      transport
+        ..state = 'STOPPED'
+        ..current = const Duration(seconds: 30);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(controller.phase, CastPhase.error, reason: '没播完就停 + 回源报错 = 断流');
+      expect(controller.errorMessage, contains('已过期'));
+      expect(controller.position, const Duration(seconds: 30));
+
+      await controller.retry();
+      expect(freshFlags.last, isTrue);
+      expect(controller.phase, CastPhase.casting);
+      expect(transport.calls.last, isNot('stop'));
     });
   });
 

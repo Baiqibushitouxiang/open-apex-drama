@@ -24,9 +24,13 @@ extension _PlayerScreenCast on _PlayerScreenState {
     final CastController? previous = _cast;
     // 「换一台设备」：整段会话原样搬过去（集号、进度、时长）。本地播放器
     // 停在投屏前那一刻，拿它的集号配设备上的进度会从错误的集开始播。
+    final Player? player = _player;
+    // 首次投屏从本地正在看的位置接着投；换设备则带着设备上的整段会话。
     final int episode = previous?.episode ?? _episode;
-    final Duration startAt = previous?.position ?? Duration.zero;
-    final Duration duration = previous?.duration ?? Duration.zero;
+    final Duration startAt =
+        previous?.position ?? player?.state.position ?? Duration.zero;
+    final Duration duration =
+        previous?.duration ?? player?.state.duration ?? Duration.zero;
     if (previous != null) {
       previous.dispose();
       _cast = null;
@@ -37,7 +41,6 @@ extension _PlayerScreenCast on _PlayerScreenState {
       _disposePreload();
       _clearPrefetch();
     }
-    final Player? player = _player;
     // 先暂停本地播放，避免手机 / 电脑和电视同时出声。
     try {
       await player?.pause();
