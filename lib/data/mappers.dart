@@ -57,6 +57,7 @@ Drama dramaFromSummary(
   String kind = '短剧',
   String? coverUrl,
   int seasonCount = 0,
+  bool isMultiSeason = false,
 }) {
   final String category = summary.category.trim();
   return Drama(
@@ -74,6 +75,7 @@ Drama dramaFromSummary(
     coverUrl: coverUrl ?? summary.coverUrl,
     episodeTitles: const <String>[],
     seasonCount: seasonCount,
+    isMultiSeason: isMultiSeason,
   );
 }
 

@@ -109,6 +109,8 @@ class SdkCatalogRepository implements CatalogRepository {
               item,
               coverUrl: details[item.id]?.series?.coverUrl,
               seasonCount: _seasonCountFor(item.id, details[item.id]),
+              isMultiSeason:
+                  details[item.id]?.series?.isMultiSeason ?? false,
             ),
         ],
         cursor: page.cursor,

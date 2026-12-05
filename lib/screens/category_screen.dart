@@ -197,12 +197,16 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isWide = MediaQuery.sizeOf(context).width >= 840;
     final AppColors colors = context.colors;
     final double horizontal = horizontalPagePadding(context);
     final double contentWidth = pageContentWidth(context);
-    final int dramaColumns = dramaGridColumns(contentWidth);
+    final double gridAreaWidth = isWide
+        ? (contentWidth - 240).clamp(320, contentWidth)
+        : contentWidth;
+    final int dramaColumns = dramaGridColumns(gridAreaWidth);
     final double dramaWidth =
-        (contentWidth - (dramaColumns - 1) * 11) / dramaColumns;
+        (gridAreaWidth - (dramaColumns - 1) * 11) / dramaColumns;
     final double dramaExtent = dramaWidth * 4 / 3 + 62;
 
     final AsyncValue<List<FilterGroupData>> panelAsync = ref.watch(
@@ -223,181 +227,288 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         firstPage != null && (chained ? _moreHasMore : firstPage.hasMore);
     final bool resultLoading = resultAsync.isLoading && dramas.isEmpty;
 
+    final List<Widget> resultSlivers = <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            isWide ? 0 : horizontal,
+            isWide ? 4 : 22,
+            isWide ? 0 : horizontal,
+            12,
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  showingAll
+                      ? '全部短剧'
+                      : '${_selectionTitle(groups ?? const <FilterGroupData>[])} · 精选短剧',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.25,
+                    fontWeight: FontWeight.w700,
+                    color: colors.textPrimary,
+                  ),
+                ),
+              ),
+              if (!resultLoading) ...<Widget>[
+                const SizedBox(width: 12),
+                Text(
+                  hasMore ? '已显示 ${dramas.length} 部' : '共 ${dramas.length} 部',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: colors.textTertiary,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      if (resultLoading)
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: isWide ? 0 : horizontal),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: dramaColumns,
+              mainAxisSpacing: 18,
+              crossAxisSpacing: 11,
+              mainAxisExtent: dramaExtent,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (BuildContext context, int index) => const _SkeletonCard(),
+              childCount: dramaColumns * 2,
+            ),
+          ),
+        )
+      else if (resultAsync.hasError && dramas.isEmpty)
+        SliverToBoxAdapter(
+          child: _LoadError(
+            message: '筛选结果加载失败，请检查网络后重试',
+            onRetry: () => ref.invalidate(filterResultProvider(selectionsKey)),
+          ),
+        )
+      else if (dramas.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 36),
+            child: EmptyState(
+              icon: Icons.movie_filter_outlined,
+              title: '该题材正在筹备中',
+              message: '换个题材看看，更多好剧持续上新',
+              actionLabel: '看全部',
+              onAction: () => setState(() {
+                _resetPaging();
+                _selected.clear();
+              }),
+            ),
+          ),
+        )
+      else
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: isWide ? 0 : horizontal),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: dramaColumns,
+              mainAxisSpacing: 18,
+              crossAxisSpacing: 11,
+              mainAxisExtent: dramaExtent,
+            ),
+            delegate: SliverChildBuilderDelegate((
+              BuildContext context,
+              int index,
+            ) {
+              final Drama drama = dramas[index];
+              return DramaCard(
+                drama: drama,
+                onTap: () => openDramaDetail(context, drama),
+              );
+            }, childCount: dramas.length),
+          ),
+        ),
+      if (hasMore && dramas.isNotEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              isWide ? 0 : horizontal,
+              14,
+              isWide ? 0 : horizontal,
+              6,
+            ),
+            child: Center(
+              child: AppPillButton(
+                label: _loadingMore ? '加载中…' : '加载更多',
+                onPressed: _loadingMore
+                    ? null
+                    : () => _loadMore(selectionsKey, firstPage),
+              ),
+            ),
+          ),
+        ),
+      const SliverToBoxAdapter(child: SizedBox(height: 26)),
+    ];
+
+    final Widget header = Padding(
+      padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal - 8, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '分类',
+                  style: TextStyle(
+                    fontSize: 26,
+                    height: 1.2,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                    color: colors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '按题材找到下一部想追的剧',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.3,
+                    color: colors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          AppIconButton(
+            icon: Icons.search_rounded,
+            tooltip: '搜索',
+            onPressed: _onSearch,
+            size: 38,
+            iconSize: 22,
+            plain: true,
+          ),
+        ],
+      ),
+    );
+
+    if (isWide) {
+      return AmbientGlow(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: <Widget>[
+              header,
+              const SizedBox(height: 16),
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: horizontal),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 220,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.only(bottom: 24),
+                          child: _buildDesktopSidebarPanel(context, panelAsync),
+                        ),
+                      ),
+                      const SizedBox(width: 20),
+                      Expanded(child: CustomScrollView(slivers: resultSlivers)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return AmbientGlow(
       child: SafeArea(
         bottom: false,
         child: CustomScrollView(
           slivers: <Widget>[
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal - 8, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            '分类',
-                            style: TextStyle(
-                              fontSize: 26,
-                              height: 1.2,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.2,
-                              color: colors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '按题材找到下一部想追的剧',
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.3,
-                              color: colors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    AppIconButton(
-                      icon: Icons.search_rounded,
-                      tooltip: '搜索',
-                      onPressed: _onSearch,
-                      size: 38,
-                      iconSize: 22,
-                      plain: true,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            SliverToBoxAdapter(child: header),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 0),
               sliver: SliverToBoxAdapter(
                 child: _buildPanel(context, panelAsync),
               ),
             ),
-            // 全部与筛选共用同一剧集网格（数据源已统一）。
-            if (showingAll || true) ...<Widget>[
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(horizontal, 22, horizontal, 12),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          showingAll
-                              ? '全部短剧'
-                              : '${_selectionTitle(groups ?? const <FilterGroupData>[])} · 精选短剧',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            height: 1.25,
-                            fontWeight: FontWeight.w700,
-                            color: colors.textPrimary,
-                          ),
-                        ),
-                      ),
-                      if (!resultLoading) ...<Widget>[
-                        const SizedBox(width: 12),
-                        Text(
-                          hasMore
-                              ? '已显示 ${dramas.length} 部'
-                              : '共 ${dramas.length} 部',
-                          style: TextStyle(
-                            fontSize: 11,
-                            height: 1.2,
-                            color: colors.textTertiary,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              if (resultLoading)
-                SliverPadding(
-                  padding: EdgeInsets.symmetric(horizontal: horizontal),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: dramaColumns,
-                      mainAxisSpacing: 18,
-                      crossAxisSpacing: 11,
-                      mainAxisExtent: dramaExtent,
-                    ),
-                    delegate: SliverChildBuilderDelegate(
-                      (BuildContext context, int index) =>
-                          const _SkeletonCard(),
-                      childCount: dramaColumns * 2,
-                    ),
-                  ),
-                )
-              else if (resultAsync.hasError && dramas.isEmpty)
-                SliverToBoxAdapter(
-                  child: _LoadError(
-                    message: '筛选结果加载失败，请检查网络后重试',
-                    onRetry: () =>
-                        ref.invalidate(filterResultProvider(selectionsKey)),
-                  ),
-                )
-              else if (dramas.isEmpty)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 36),
-                    child: EmptyState(
-                      icon: Icons.movie_filter_outlined,
-                      title: '该题材正在筹备中',
-                      message: '换个题材看看，更多好剧持续上新',
-                      actionLabel: '看全部',
-                      onAction: () => setState(() {
-                        _resetPaging();
-                        _selected.clear();
-                      }),
-                    ),
-                  ),
-                )
-              else
-                SliverPadding(
-                  padding: EdgeInsets.symmetric(horizontal: horizontal),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: dramaColumns,
-                      mainAxisSpacing: 18,
-                      crossAxisSpacing: 11,
-                      mainAxisExtent: dramaExtent,
-                    ),
-                    delegate: SliverChildBuilderDelegate((
-                      BuildContext context,
-                      int index,
-                    ) {
-                      final Drama drama = dramas[index];
-                      return DramaCard(
-                        drama: drama,
-                        onTap: () => openDramaDetail(context, drama),
-                      );
-                    }, childCount: dramas.length),
-                  ),
-                ),
-              if (hasMore && dramas.isNotEmpty)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(horizontal, 14, horizontal, 6),
-                    child: Center(
-                      child: AppPillButton(
-                        label: _loadingMore ? '加载中…' : '加载更多',
-                        onPressed: _loadingMore
-                            ? null
-                            : () => _loadMore(selectionsKey, firstPage),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-            const SliverToBoxAdapter(child: SizedBox(height: 26)),
+            ...resultSlivers,
           ],
         ),
+      ),
+    );
+  }
+
+  /// 桌面端左侧固定筛选面板：所有筛选组直接平铺展开，鼠标一键勾选。
+  Widget _buildDesktopSidebarPanel(
+    BuildContext context,
+    AsyncValue<List<FilterGroupData>> panelAsync,
+  ) {
+    final AppColors colors = context.colors;
+    return panelAsync.when(
+      skipLoadingOnReload: true,
+      data: (List<FilterGroupData> groups) {
+        final List<FilterGroupData> rows = <FilterGroupData>[
+          for (final FilterGroupData group in groups)
+            if (group.options.isNotEmpty) group,
+        ];
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.hairline, width: 0.8),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              for (int g = 0; g < rows.length; g++) ...<Widget>[
+                if (g > 0) const SizedBox(height: 14),
+                Text(
+                  rows[g].name,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: colors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Builder(
+                  builder: (BuildContext context) {
+                    final List<(String, String)> options = _optionsFor(rows[g]);
+                    return Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        for (int i = 0; i < options.length; i++)
+                          SoftChip(
+                            label: options[i].$1,
+                            selected: _isSelected(rows[g], options, i),
+                            onTap: () => _toggle(rows[g], options, i),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+      loading: () => const Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ),
+      error: (Object _, StackTrace _) => _LoadError(
+        message: '筛选项加载失败',
+        onRetry: () => ref.invalidate(filterPanelProvider),
       ),
     );
   }
