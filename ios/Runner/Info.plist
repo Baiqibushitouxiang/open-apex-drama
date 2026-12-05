@@ -8,6 +8,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- 投屏：局域网连接手动添加的电视会触发 iOS 本地网络权限提示 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接同一 Wi-Fi 下的电视并进行投屏</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

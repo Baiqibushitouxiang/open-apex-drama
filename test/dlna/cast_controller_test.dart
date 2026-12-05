@@ -1,0 +1,200 @@
+import 'package:apexduanju/services/dlna/cast_controller.dart';
+import 'package:apexduanju/services/dlna/cast_media.dart';
+import 'package:apexduanju/services/dlna/cast_proxy.dart';
+import 'package:apexduanju/services/dlna/cast_queue.dart';
+import 'package:apexduanju/services/dlna/dlna_control.dart';
+import 'package:apexduanju/services/dlna/dlna_description.dart';
+import 'package:apexduanju/services/dlna/dlna_device.dart';
+import 'package:apexduanju/services/dlna/dlna_manual.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeTransport implements CastTransport {
+  final List<String> calls = <String>[];
+  String state = 'PLAYING';
+  Duration current = Duration.zero;
+  int stateChecks = 0;
+
+  @override
+  Future<void> setAvTransportUri({required String uri, required String title, String mime = 'video/mp4'}) async {
+    calls.add('setUri:$title');
+  }
+
+  @override
+  Future<void> play() async => calls.add('play');
+
+  @override
+  Future<void> pause() async {
+    state = 'PAUSED_PLAYBACK';
+    calls.add('pause');
+  }
+
+  @override
+  Future<void> stop() async {
+    state = 'STOPPED';
+    calls.add('stop');
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    current = position;
+    calls.add('seek:${position.inSeconds}');
+  }
+
+  @override
+  Future<String> transportState() async {
+    stateChecks++;
+    return state;
+  }
+
+  @override
+  Future<Duration?> position() async => current;
+
+  @override
+  void close() => calls.add('close');
+}
+
+class _StubProxy extends CastProxyServer {
+  @override
+  Future<String> start({
+    required CastMedia media,
+    required String userAgent,
+    String? towardHost,
+  }) async => 'http://127.0.0.1:9999/cast/t.${media.extension}';
+
+  @override
+  Future<void> stop() async {}
+}
+
+void main() {
+  final DlnaDevice device = DlnaDevice(
+    name: '客厅电视',
+    location: Uri.parse('http://192.168.1.9:8080/desc.xml'),
+    avTransportUrl: Uri.parse('http://192.168.1.9:8080/av'),
+  );
+
+  group('CastController', () {
+    test('先 Play 等设备报 PLAYING 再 Seek，播完自动连播下一集并上报进度', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<CastProgress> reported = <CastProgress>[];
+      final List<int> loaded = <int>[];
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(
+        device: device,
+        queue: CastQueue(
+          episodeCount: 2,
+          load: (int ep) async {
+            loaded.add(ep);
+            return CastMedia(
+              upstream: Uri.parse('http://example.invalid/$ep.mp4'),
+              duration: const Duration(seconds: 60),
+            );
+          },
+          title: (int ep) => '测试剧 第$ep集',
+          onProgress: reported.add,
+        ),
+        episode: 1,
+        userAgent: 'UA',
+        startAt: const Duration(seconds: 25),
+      );
+
+      expect(controller.phase, CastPhase.casting);
+      expect(
+        transport.calls.take(3),
+        orderedEquals(<String>['setUri:测试剧 第1集', 'play', 'seek:25']),
+      );
+
+      // 模拟播放到片尾然后电视停住 → 应自动切第 2 集。
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      transport
+        ..current = const Duration(seconds: 58)
+        ..state = 'STOPPED';
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(loaded, <int>[1, 2]);
+      expect(controller.episode, 2);
+      expect(reported.any((CastProgress p) => p.episode == 1 && p.completed), isTrue);
+
+      final stopped = await controller.stop();
+      expect(stopped.episode, 2);
+      expect(controller.phase, CastPhase.idle);
+    });
+  });
+
+  group('CastController 播完判定', () {
+    test('设备一直报播放中但进度越过时长，也算播完并连播', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<CastProgress> reported = <CastProgress>[];
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+      await controller.start(
+        device: device,
+        queue: CastQueue(
+          episodeCount: 2,
+          load: (int ep) async => CastMedia(
+            upstream: Uri.parse('http://example.invalid/$ep.mp4'),
+            duration: const Duration(seconds: 60),
+          ),
+          title: (int ep) => '第$ep集',
+          onProgress: reported.add,
+        ),
+        episode: 1,
+        userAgent: 'UA',
+      );
+      transport.current = const Duration(seconds: 58);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(controller.episode, 1, reason: '差 2 秒到片尾不应提前判完');
+
+      transport.current = const Duration(seconds: 62);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(controller.episode, 2);
+      expect(reported.any((CastProgress p) => p.episode == 1 && p.completed), isTrue);
+    });
+  });
+
+  group('描述解析与手动探测', () {
+    test('带命名空间的描述文档解析出 AVTransport 与友好名', () {
+      const String xml = '''
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <friendlyName>卧室电视</friendlyName>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control/av</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>''';
+      final DlnaDevice? parsed = parseDeviceDescription(
+        xml,
+        Uri.parse('http://192.168.1.9:8080/desc.xml'),
+      );
+      expect(parsed?.name, '卧室电视');
+      expect(parsed?.avTransportUrl, Uri.parse('http://192.168.1.9:8080/upnp/control/av'));
+    });
+
+    test('只填 IP 时按常见路径探测，返回第一个支持的设备', () async {
+      final List<Uri> tried = <Uri>[];
+      final ManualDeviceProbe probe = ManualDeviceProbe(
+        fetch: (Uri location) async {
+          tried.add(location);
+          return location.path == '/dd.xml' ? device : null;
+        },
+      );
+      final DlnaDevice? found = await probe.probe('192.168.1.9:8080');
+      expect(found?.name, '客厅电视');
+      expect(found?.manual, isTrue);
+      expect(tried.length, greaterThan(1));
+    });
+  });
+}

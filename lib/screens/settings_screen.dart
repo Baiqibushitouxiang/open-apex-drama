@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_state/appearance.dart';
+import '../app_state/cast_prefs.dart';
 import '../app_state/playback_prefs.dart';
 import '../app_state/profile.dart';
 import '../providers/sync_providers.dart';
@@ -270,6 +272,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _toggleIosCast(BuildContext context, bool enable) async {
+    if (!enable) {
+      await saveIosCastEnabled(false);
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('开启实验性投屏'),
+        content: const Text(
+          'iOS 自签包不支持自动搜索局域网电视，开启后需在投屏面板手动输入电视 IP。\n\n'
+          '投屏期间请保持应用在前台且勿锁屏：视频由本机实时解密后传给电视，切到后台会断流。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('开启'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await saveIosCastEnabled(true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
@@ -371,6 +403,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               MaterialTapTargetSize.shrinkWrap,
                         ),
                       ),
+                      if (defaultTargetPlatform == TargetPlatform.iOS)
+                        ValueListenableBuilder<bool>(
+                          valueListenable: iosCastEnabledNotifier,
+                          builder: (BuildContext context, bool enabled, _) {
+                            return SettingTile(
+                              icon: Icons.cast_rounded,
+                              title: '投屏到电视（实验性）',
+                              trailing: Switch(
+                                value: enabled,
+                                onChanged: (bool value) =>
+                                    _toggleIosCast(context, value),
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            );
+                          },
+                        ),
                       SettingTile(
                         icon: Icons.system_update_rounded,
                         title: '检查更新',

@@ -11,5 +11,8 @@
 	     release 包的每个请求都失败。 -->
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- 投屏本地解密转发服务需要监听局域网端口。 -->
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>
