@@ -22,20 +22,22 @@ extension _PlayerScreenCast on _PlayerScreenState {
 
   Future<void> _startCast(DlnaDevice device) async {
     final CastController? previous = _cast;
-    // 「换一台设备」时本地播放器停在投屏前那一刻，要从设备上当前的进度接着投。
-    final Duration castPosition = previous?.position ?? Duration.zero;
-    final Duration castDuration = previous?.duration ?? Duration.zero;
+    // 「换一台设备」：整段会话原样搬过去（集号、进度、时长）。本地播放器
+    // 停在投屏前那一刻，拿它的集号配设备上的进度会从错误的集开始播。
+    final int episode = previous?.episode ?? _episode;
+    final Duration startAt = previous?.position ?? Duration.zero;
+    final Duration duration = previous?.duration ?? Duration.zero;
     if (previous != null) {
       previous.dispose();
       _cast = null;
+    } else {
+      // 只在首次投屏时记本地状态：换设备不能把「投屏前正在播放」覆盖成暂停。
+      _castLocalWasPlaying = _player?.state.playing ?? false;
+      // 预加载的下一集在投屏期间用不上，留着还会被切集快路径提升成主画面。
+      _disposePreload();
+      _clearPrefetch();
     }
     final Player? player = _player;
-    final Duration startAt =
-        castPosition > Duration.zero ? castPosition : player?.state.position ?? Duration.zero;
-    final Duration duration = castDuration > Duration.zero
-        ? castDuration
-        : player?.state.duration ?? Duration.zero;
-    _castLocalWasPlaying = player?.state.playing ?? false;
     // 先暂停本地播放，避免手机 / 电脑和电视同时出声。
     try {
       await player?.pause();
@@ -58,7 +60,7 @@ extension _PlayerScreenCast on _PlayerScreenState {
       controller.start(
         device: device,
         queue: queue,
-        episode: _episode,
+        episode: episode,
         userAgent: kCdnUserAgent,
         startAt: startAt,
         duration: duration,
@@ -83,36 +85,40 @@ extension _PlayerScreenCast on _PlayerScreenState {
   /// 解析额度。[fresh] 为 true（地址已过期后的重试）时作废缓存重新取址。
   Future<CastMedia?> _loadCastEpisode(int number, {bool fresh = false}) async {
     final PlaybackRepository repo = ref.read(playbackRepositoryProvider);
-    List<EpisodeInfo> episodes = _episodes;
-    if (episodes.isEmpty) {
-      episodes = await repo.episodes(_seriesId);
-      _episodes = episodes;
-      if (episodes.isNotEmpty) {
-        _episodeCount = episodes.length;
-      }
-    }
-    final EpisodeInfo? episode =
-        episodes.where((EpisodeInfo item) => item.number == number).firstOrNull;
-    if (episode == null) {
-      return null;
-    }
-    final PlaybackBundle? current = _bundle;
-    final bool reusable = !fresh && number == _episode && current != null;
-    if (fresh) {
-      repo.invalidate(episode.id);
-    }
     try {
+      List<EpisodeInfo> episodes = _episodes;
+      if (episodes.isEmpty) {
+        episodes = await repo.episodes(_seriesId);
+        _episodes = episodes;
+        if (episodes.isNotEmpty) {
+          _episodeCount = episodes.length;
+        }
+      }
+      final EpisodeInfo? episode =
+          episodes.where((EpisodeInfo item) => item.number == number).firstOrNull;
+      if (episode == null) {
+        return null;
+      }
+      final PlaybackBundle? current = _bundle;
+      final bool reusable = !fresh && number == _episode && current != null;
+      if (fresh) {
+        repo.invalidate(episode.id);
+      }
       final PlaybackBundle bundle =
           reusable ? current : await repo.resolveForPlayback(episode.id);
       return castMediaFor(bundle, preferred: _preferredDefinition);
     } on ApiException catch (error) {
-      // 解析失败的原因（额度、下架、需登录）要原样告诉用户，
+      // 取分集 / 解析失败的原因（额度、下架、需登录）要原样告诉用户，
       // 不能落成「请检查 Wi-Fi」。
       throw StateError(error.userMessage);
     }
   }
 
   void _recordCastProgress(CastProgress progress) {
+    // 刚起播（不到 1 秒）就退出 / 换集，不拿 0 秒去覆盖已有的观看进度。
+    if (progress.position < const Duration(seconds: 1) && !progress.completed) {
+      return;
+    }
     final Duration total = progress.duration;
     unawaited(
       _history
@@ -134,12 +140,20 @@ extension _PlayerScreenCast on _PlayerScreenState {
   /// 停止投屏；[resumeLocal] 为 true 时把电视最后停的集号与进度接回本地。
   Future<void> _stopCast({required bool resumeLocal}) async {
     final CastController? controller = _cast;
-    _cast = null;
     if (controller == null) {
       return;
     }
     final ({int episode, Duration position}) last = await controller.stop();
+    // 设备停完之前 `_cast` 一直留着：这段时间本地进度不许写历史，
+    // 本地播放入口也继续转给投屏会话。
+    _cast = null;
     controller.dispose();
+    _recordCastProgress(CastProgress(
+      episode: last.episode,
+      position: last.position,
+      duration: controller.duration,
+      completed: false,
+    ));
     if (!mounted) {
       return;
     }

@@ -143,6 +143,12 @@ Android / Windows / macOS 默认展示入口（`player_screen` 顶栏 cast 按�
 - `CastController.stop()` 一进来就作废在途的起播与轮询，并且只要给设备下发过地址就发 Stop
   （包括还在连接的那几秒）；重试必须 `fresh: true` 重新取址。改这几处前先看
   `cast_controller.dart` 里 `stop` / `playEpisode` 的注释。
+- 轮询与起播的每个 `await` 之后都要校验「会话还是我的」（`_current` / `_stale`）：取消计时器
+  拦不住已经在等设备回话的那一轮。`CastProxyServer.start` 的资源先放局部变量、每步校验
+  `_session`，旧会话只能关自己开的东西。
+- 投屏期间本地播放器只是被暂停：`_togglePlay` / `_playNext` / `_playPrevious` / `_seekBy` /
+  `_seekToFraction` 都要把投屏会话放在第一位（否则本地与电视同时出声，或下一集的预加载
+  快路径绕过停投屏）。新增本地播放入口时照此处理。
 - Windows 首次投屏会弹系统防火墙授权框（本机要监听局域网端口），用户点「取消」的表现是
   电视一直加载。Android 只需要 `INTERNET` 权限：SSDP 回包是单播，不用组播锁。
 - 本机出口地址用「往电视方向发 UDP 包」问路由表（`resolveLanHost`），不要按网卡名猜：

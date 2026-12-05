@@ -967,8 +967,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     // 退出前的最后一次进度落盘（fire-and-forget，不阻塞销毁）。
     _persistProgressSafe();
-    _cast?.dispose();
-    _cast = null;
+    // 直接退出页面（没走「结束投屏」）：把投屏侧最后一个已知进度留下，
+    // 否则历史停在上一次周期上报的位置。
+    final CastController? cast = _cast;
+    if (cast != null) {
+      _recordCastProgress(CastProgress(
+        episode: cast.episode,
+        position: cast.position,
+        duration: cast.duration,
+        completed: false,
+      ));
+      cast.dispose();
+      _cast = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _controlsHideTimer?.cancel();
     _pendingControlsReveal?.cancel();
@@ -1774,7 +1785,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return true;
   }
 
+  /// 投屏期间本地播放器只是被暂停着：这些入口必须转给投屏会话，否则会出现
+  /// 本地与电视同时出声，或下一集的预加载快路径（不经过 `_boot`）绕过停投屏。
   void _playNext() {
+    final CastController? cast = _cast;
+    if (cast != null) {
+      unawaited(cast.next());
+      return;
+    }
     if (_switchingQuality) {
       return;
     }
@@ -1799,6 +1817,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _playPrevious() {
+    final CastController? cast = _cast;
+    if (cast != null) {
+      unawaited(cast.previous());
+      return;
+    }
     if (_switchingQuality) {
       return;
     }
@@ -2193,6 +2216,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _togglePlay() {
+    // 投屏中点画面 / 按空格：唤出投屏面板，而不是让本地播放器恢复出声。
+    if (_cast != null) {
+      unawaited(_openCast());
+      return;
+    }
     _player?.playOrPause();
   }
 
@@ -2229,6 +2257,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _seekToFraction(double fraction) {
+    if (_cast != null) {
+      return;
+    }
     final Player? player = _player;
     if (player == null) {
       return;
@@ -2770,6 +2801,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// [delta]（正 = 快进、负 = 快退），钳制在 [0, duration]；
   /// 时长未知时忽略。
   void _seekBy(Duration delta) {
+    if (_cast != null) {
+      return;
+    }
     final Player? player = _player;
     if (player == null) {
       return;

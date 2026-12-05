@@ -91,7 +91,7 @@ class _CastControlSheetState extends State<_CastControlSheet> {
                 const CastSheetHandle(),
                 _buildHeader(controller),
                 if (controller.errorMessage.isNotEmpty)
-                  _buildError(controller.errorMessage),
+                  _buildError(controller),
                 _buildSlider(controller, shown, max, total),
                 _buildTransport(controller),
                 _buildFooterActions(context),
@@ -140,18 +140,33 @@ class _CastControlSheetState extends State<_CastControlSheet> {
         ),
       );
 
-  Widget _buildError(String message) => Padding(
+  /// 出错提示；播放中回源持续失败时附带「重新加载」（重新取址并续播）。
+  Widget _buildError(CastController c) => Padding(
         padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            message,
-            style: const TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: AppTokens.immersiveAccentBright,
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                c.errorMessage,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: AppTokens.immersiveAccentBright,
+                ),
+              ),
             ),
-          ),
+            if (c.canReload)
+              TextButton(
+                onPressed: () => unawaited(c.reload()),
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white.withValues(alpha: 0.86),
+                  textStyle: const TextStyle(fontSize: 12.5),
+                ),
+                child: const Text('重新加载'),
+              ),
+          ],
         ),
       );
 
@@ -182,12 +197,12 @@ class _CastControlSheetState extends State<_CastControlSheet> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: <Widget>[
                   Text(
-                    _clock(Duration(seconds: shown.round())),
-                    style: _timeStyle,
+                    castClock(Duration(seconds: shown.round())),
+                    style: castClockStyle,
                   ),
                   Text(
-                    total > 0 ? _clock(Duration(seconds: total.round())) : '--:--',
-                    style: _timeStyle,
+                    total > 0 ? castClock(Duration(seconds: total.round())) : '--:--',
+                    style: castClockStyle,
                   ),
                 ],
               ),
@@ -270,19 +285,4 @@ class _CastControlSheetState extends State<_CastControlSheet> {
           ],
         ),
       );
-}
-
-const TextStyle _timeStyle = TextStyle(
-  fontSize: 11.5,
-  color: AppTokens.immersiveTextTertiary,
-  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-);
-
-String _clock(Duration value) {
-  final int total = value.inSeconds < 0 ? 0 : value.inSeconds;
-  final int hours = total ~/ 3600;
-  final int minutes = (total % 3600) ~/ 60;
-  final int seconds = total % 60;
-  String two(int n) => n.toString().padLeft(2, '0');
-  return hours > 0 ? '$hours:${two(minutes)}:${two(seconds)}' : '${two(minutes)}:${two(seconds)}';
 }

@@ -6,11 +6,11 @@ import 'cast_media.dart';
 import 'cast_token.dart';
 import 'cenc/cenc_layout.dart';
 import 'cenc/cenc_media.dart';
-import 'cenc/mp4_boxes.dart';
 import 'lan_host.dart';
 import 'mp4_range.dart';
 
 part 'cast_proxy_cenc.dart';
+part 'cast_proxy_upstream.dart';
 
 /// 回源失败：地址过期（403）、网络不通等。带上可展示的原因。
 class CastUpstreamException implements Exception {
@@ -58,6 +58,10 @@ class CastProxyServer {
   /// [towardHost] 是电视的地址，用来判断本机在局域网里的出口 IP。
   /// 加密流在这里就把 `moov` 取回并校验，结构不认识时直接抛 [StateError]，
   /// 不让电视去拉一个注定失败的地址。
+  ///
+  /// 资源（HTTP 客户端、监听）先留在局部变量里，每一步 await 回来都对一下
+  /// 启动序号，全部就绪才交给字段：途中有 [stop] 插进来（或新的一次启动）时，
+  /// 这一份只关闭自己开的东西，不会碰到别的会话。
   Future<String> start({
     required CastMedia media,
     required String userAgent,
@@ -65,45 +69,53 @@ class CastProxyServer {
   }) async {
     await stop();
     final int session = _session;
-    final String? host =
-        await (addressResolver?.call() ?? resolveLanHost(towardHost));
-    if (session != _session) {
-      throw StateError('投屏已取消');
-    }
-    if (host == null) {
-      throw StateError('未连接到局域网，请先连接与电视相同的 Wi-Fi');
-    }
-    _userAgent = userAgent;
-    _media = media;
-    _token = castToken();
-    lastError = null;
-    _layout = null;
-    _client = (_clientFactory ?? HttpClient.new)()
+    final HttpClient client = (_clientFactory ?? HttpClient.new)()
       ..connectionTimeout = const Duration(seconds: 8)
       ..idleTimeout = const Duration(seconds: 2)
       ..autoUncompress = false;
+    HttpServer? server;
     try {
-      if (media.encrypted) {
-        _layout = await loadCencLayout(
-          fetch: rangeFetch,
-          key: _decodeKey(media.contentKeyHex),
-        );
+      final String? host =
+          await (addressResolver?.call() ?? resolveLanHost(towardHost));
+      _ensureSession(session);
+      if (host == null) {
+        throw StateError('未连接到局域网，请先连接与电视相同的 Wi-Fi');
       }
-      if (session != _session) {
-        throw StateError('投屏已取消');
-      }
-      final HttpServer server =
-          await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      final List<Uri> candidates = _candidates(media);
+      final CencLayout? layout = media.encrypted
+          ? await loadCencLayout(
+              fetch: (int start, int end) => _rangeFetch(
+                client, userAgent, candidates, start, end),
+              key: decodeContentKey(media.contentKeyHex),
+            )
+          : null;
+      _ensureSession(session);
+      server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      _ensureSession(session);
+      final String token = castToken();
+      _userAgent = userAgent;
+      _media = media;
+      _token = token;
+      _layout = layout;
+      _client = client;
       _server = server;
+      lastError = null;
       server.listen((HttpRequest request) {
         unawaited(_handle(request).catchError((Object error) {
           lastError = '转发中断：$error';
         }));
       });
-      return 'http://$host:${server.port}/cast/$_token.${media.extension}';
+      return 'http://$host:${server.port}/cast/$token.${media.extension}';
     } catch (_) {
-      await stop();
+      client.close(force: true);
+      await server?.close(force: true);
       rethrow;
+    }
+  }
+
+  void _ensureSession(int session) {
+    if (session != _session) {
+      throw StateError('投屏已取消');
     }
   }
 
@@ -126,10 +138,19 @@ class CastProxyServer {
     }
   }
 
-  /// 按 Range 回源并读完整段：给布局加载用。
-  Future<RangeChunk> rangeFetch(int start, int end) async {
+  /// 按 Range 回源并读完整段：给布局加载用。客户端、UA、候选地址都由
+  /// 调用方传入，不读会话字段——加载途中学字段可能已被别的会话改写。
+  Future<RangeChunk> _rangeFetch(
+    HttpClient client,
+    String userAgent,
+    List<Uri> candidates,
+    int start,
+    int end,
+  ) async {
     final HttpClientResponse response = await _openUpstream(
-      _candidates(_media!),
+      client,
+      userAgent,
+      candidates,
       'bytes=$start-$end',
       requirePartial: true,
     );
@@ -137,10 +158,7 @@ class CastProxyServer {
     await for (final List<int> chunk in response) {
       buffer.add(chunk);
     }
-    return RangeChunk(
-      buffer.takeBytes(),
-      _totalOf(response) ?? end + 1,
-    );
+    return RangeChunk(buffer.takeBytes(), _totalOf(response) ?? end + 1);
   }
 
   Future<void> _handle(HttpRequest request) async {
@@ -175,6 +193,8 @@ class CastProxyServer {
   /// 明文流：原样转发字节，只注入官方 UA 并透传 Range。
   Future<void> _relay(HttpRequest request, CastMedia media) async {
     final HttpClientResponse response = await _openUpstream(
+      _client!,
+      _userAgent,
       _candidates(media),
       request.headers.value(HttpHeaders.rangeHeader),
     );
@@ -209,66 +229,6 @@ class CastProxyServer {
     unawaited(out.done.whenComplete(subscription.cancel).catchError((Object _) {}));
   }
 
-  /// 依次尝试候选地址；主地址失败时换备用地址。
-  Future<HttpClientResponse> _openUpstream(
-    List<Uri> candidates,
-    String? range, {
-    bool requirePartial = false,
-  }) async {
-    Object? failure;
-    for (final Uri uri in candidates) {
-      try {
-        return await _requestUpstream(uri, range, requirePartial: requirePartial);
-      } catch (error) {
-        failure = error;
-      }
-    }
-    throw CastUpstreamException(_describeFailure(failure));
-  }
-
-  Future<HttpClientResponse> _requestUpstream(
-    Uri uri,
-    String? range, {
-    required bool requirePartial,
-  }) async {
-    final HttpClientRequest request =
-        await _client!.getUrl(uri).timeout(const Duration(seconds: 10));
-    request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
-    // 原样转发字节流，避免上游压缩后丢掉编码头导致电视无法解码。
-    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    if (range != null) {
-      request.headers.set(HttpHeaders.rangeHeader, range);
-    }
-    final HttpClientResponse response =
-        await request.close().timeout(const Duration(seconds: 15));
-    final bool whole = response.statusCode == HttpStatus.ok && range == null;
-    if (response.statusCode == HttpStatus.partialContent || whole) {
-      return response;
-    }
-    final int status = response.statusCode;
-    await response.listen((_) {}).cancel();
-    if (status == HttpStatus.forbidden) {
-      throw const CastUpstreamException('视频地址已过期，请结束投屏后重新开始');
-    }
-    throw CastUpstreamException('视频服务器返回了 HTTP $status');
-  }
-
-  static List<Uri> _candidates(CastMedia media) => <Uri>[
-        media.upstream,
-        if (media.backupUpstream != null) media.backupUpstream!,
-      ];
-
-  int? _totalOf(HttpClientResponse response) {
-    final List<String>? parts =
-        response.headers[HttpHeaders.contentRangeHeader];
-    final String? total = parts?.firstOrNull?.split('/').lastOrNull;
-    return int.tryParse(total ?? '') ?? (response.contentLength >= 0 ? response.contentLength : null);
-  }
-
-  static String _describeFailure(Object? failure) => failure is CastUpstreamException
-      ? failure.message
-      : '无法连接视频服务器：$failure';
-
   /// 回源失败时尽力回一个 502；响应已经开始写出就放弃。
   static Future<void> _recover(HttpResponse response) async {
     try {
@@ -293,13 +253,8 @@ class CastProxyServer {
     HttpHeaders.contentEncodingHeader,
   ];
 
-  static List<int> _decodeKey(String hex) {
-    if (hex.length != 32) {
-      throw const Mp4StructureError('视频解密密钥无效');
-    }
-    return <int>[
-      for (int i = 0; i < hex.length; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16),
-    ];
-  }
+  static List<Uri> _candidates(CastMedia media) => <Uri>[
+        media.upstream,
+        if (media.backupUpstream != null) media.backupUpstream!,
+      ];
 }

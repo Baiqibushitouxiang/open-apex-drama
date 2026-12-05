@@ -49,3 +49,18 @@ class CastSheetHint extends StatelessWidget {
     );
   }
 }
+
+const TextStyle castClockStyle = TextStyle(
+  fontSize: 11.5,
+  color: AppTokens.immersiveTextTertiary,
+  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+);
+
+String castClock(Duration value) {
+  final int total = value.inSeconds < 0 ? 0 : value.inSeconds;
+  final int hours = total ~/ 3600;
+  final int minutes = (total % 3600) ~/ 60;
+  final int seconds = total % 60;
+  String two(int n) => n.toString().padLeft(2, '0');
+  return hours > 0 ? '$hours:${two(minutes)}:${two(seconds)}' : '${two(minutes)}:${two(seconds)}';
+}

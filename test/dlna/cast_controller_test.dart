@@ -17,6 +17,9 @@ class _FakeTransport implements CastTransport {
   /// 不为 null 时 play() 会挂到它完成，用来模拟「连接途中」。
   Completer<void>? gate;
 
+  /// 不为 null 时 transportState() 会挂到它完成，模拟「设备回话很慢」。
+  Completer<void>? stateGate;
+
   /// 下一次 play() 抛错，用来模拟启动失败。
   bool failNextPlay = false;
   Duration current = Duration.zero;
@@ -58,6 +61,7 @@ class _FakeTransport implements CastTransport {
   @override
   Future<String> transportState() async {
     stateChecks++;
+    await stateGate?.future;
     return state;
   }
 
@@ -205,6 +209,53 @@ void main() {
       controller.dispose();
       expect(transport.calls.last, isNot('close'));
       expect(transport.calls, contains('stop'));
+    });
+  });
+
+  group('CastController 停止与晚到的轮询', () {
+    test('查询设备的请求晚回来：结束后不能被它触发连播', () async {
+      final _FakeTransport transport = _FakeTransport();
+      final List<int> loaded = <int>[];
+      final CastController controller = CastController(
+        proxy: _StubProxy(),
+        transportFactory: (_) => transport,
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+      await controller.start(
+        device: device,
+        userAgent: 'UA',
+        episode: 1,
+        duration: const Duration(seconds: 60),
+        queue: CastQueue(
+          episodeCount: 3,
+          load: (int ep, {bool fresh = false}) async {
+            loaded.add(ep);
+            return CastMedia(upstream: Uri.parse('http://example.invalid/$ep.mp4'));
+          },
+          title: (int ep) => '第$ep集',
+          onProgress: (_) {},
+        ),
+      );
+      // 已经正常播过（_played 为真），下一轮查询挂在设备回话上。
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(transport.calls.where((String c) => c == 'play').length, 1);
+      transport.stateGate = Completer<void>();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      transport
+        ..state = 'STOPPED'
+        ..current = const Duration(seconds: 59);
+      final Future<void> stopping = controller.stop();
+      // stop 自己会读位置 / 发 Stop（不走被挂起的那个查询）。
+      await stopping;
+      // 被挂起的轮询这时才回来，带着「播完了」：必须整个作废。
+      transport.stateGate!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(loaded, <int>[1]);
+      expect(controller.phase, CastPhase.idle);
+      expect(transport.calls.where((String c) => c.contains('SetUri') || c == 'play').length,
+          lessThanOrEqualTo(2));
     });
   });
 

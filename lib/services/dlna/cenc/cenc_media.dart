@@ -65,3 +65,14 @@ Future<CencLayout> loadCencLayout({
   }
   throw const Mp4StructureError('没有在视频里找到可解析的索引信息');
 }
+
+/// 把小写十六进制的内容密钥转成字节；长度不对就是拿错了密钥。
+List<int> decodeContentKey(String hex) {
+  if (hex.length != 32) {
+    throw const Mp4StructureError('视频解密密钥无效');
+  }
+  return <int>[
+    for (int i = 0; i < hex.length; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16),
+  ];
+}

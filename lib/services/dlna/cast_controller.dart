@@ -109,6 +109,10 @@ class CastController extends ChangeNotifier {
   }
 
   /// 在电视上播第 [episode] 集（换集会换一路本地转发地址并重新设置给电视）。
+  ///
+  /// 一次起播途中有多个 await，任何一步回来都可能已经被 [stop] / [dispose]
+  /// 作废（启动序号变了）。作废后直接返回，不碰任何共享资源：代理要么已被
+  /// 停止方关掉，要么还在 `start()` 里由它自己的会话校验负责收尾。
   Future<void> playEpisode(
     int episode, {
     Duration position = Duration.zero,
@@ -121,17 +125,7 @@ class CastController extends ChangeNotifier {
       return;
     }
     final int generation = ++_generation;
-    _pollTimer?.cancel();
-    _busy = true;
-    _played = false;
-    _playing = false;
-    _episode = episode;
-    _position = position;
-    _duration = duration ?? Duration.zero;
-    _title = queue.title(episode);
-    _phase = CastPhase.connecting;
-    _errorMessage = '';
-    _notify();
+    _beginEpisode(episode, position, duration ?? Duration.zero, queue.title(episode));
     try {
       final CastMedia? media = await queue.load(episode, fresh: fresh);
       if (_stale(generation)) {
@@ -149,7 +143,6 @@ class CastController extends ChangeNotifier {
         towardHost: device.avTransportUrl.host,
       );
       if (_stale(generation)) {
-        await _proxy.stop();
         return;
       }
       // 换集 / 重试都换一个控制端：旧的那份要关掉，否则每个都占着一条到
@@ -157,19 +150,7 @@ class CastController extends ChangeNotifier {
       _transport?.close();
       final CastTransport transport = _transportFactory(device);
       _transport = transport;
-      await transport.setAvTransportUri(
-        uri: url,
-        title: _title,
-        mime: media.mime,
-      );
-      // 期间被停止：不能再往设备发播放指令（地址对应的代理已经关了）。
-      if (_stale(generation)) {
-        return;
-      }
-      await transport.play();
-      if (position > Duration.zero && !_stale(generation)) {
-        await _seekWhenPlaying(transport, position, generation);
-      }
+      await _launchOnDevice(transport, url, media.mime, position, generation);
       if (_stale(generation)) {
         return;
       }
@@ -179,13 +160,31 @@ class CastController extends ChangeNotifier {
       _notify();
     } catch (error) {
       if (_stale(generation)) {
-        await _proxy.stop();
         return;
       }
       _fail(error);
     }
   }
 
+  /// 把地址交给设备并起播；每一步回来都确认没有被作废——被停止之后设备
+  /// 对应的代理已经关了，不能再让它开始播或跳转。
+  Future<void> _launchOnDevice(
+    CastTransport transport,
+    String url,
+    String mime,
+    Duration position,
+    int generation,
+  ) async {
+    await transport.setAvTransportUri(uri: url, title: _title, mime: mime);
+    if (_stale(generation)) {
+      return;
+    }
+    await transport.play();
+    if (_stale(generation) || position <= Duration.zero) {
+      return;
+    }
+    await _seekWhenPlaying(transport, position, generation);
+  }
 
   Future<void> next() => canNext ? playEpisode(_episode + 1) : Future<void>.value();
 
@@ -194,6 +193,14 @@ class CastController extends ChangeNotifier {
 
   /// 失败后原地重试：强制重新解析，否则拿到的还是那个已过期的地址。
   Future<void> retry() => _phase == CastPhase.error
+      ? playEpisode(_episode, position: _position, fresh: true)
+      : Future<void>.value();
+
+  /// 播放中回源持续失败（典型是地址过期）：保留进度重新取址并续播。
+  bool get canReload =>
+      _phase == CastPhase.casting && _errorMessage.isNotEmpty && !_busy;
+
+  Future<void> reload() => canReload
       ? playEpisode(_episode, position: _position, fresh: true)
       : Future<void>.value();
 
@@ -254,45 +261,6 @@ class CastController extends ChangeNotifier {
     _phase = CastPhase.idle;
     _notify();
     return (episode: _episode, position: _position);
-  }
-
-  Future<void> _control(Future<void> Function() action) async {
-    try {
-      await action();
-    } catch (error) {
-      _fail(error);
-    }
-  }
-
-  void _startPolling() {
-    if (_disposed) {
-      return;
-    }
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(pollInterval, (_) => unawaited(_poll()));
-  }
-
-  bool _stale(int generation) => _disposed || generation != _generation;
-
-  void _fail(Object error) {
-    _pollTimer?.cancel();
-    _busy = false;
-    _phase = CastPhase.error;
-    _errorMessage = describeCastError(error);
-    unawaited(_proxy.stop());
-    _notify();
-  }
-
-  Future<void> _reset() async {
-    ++_generation;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    final CastTransport? transport = _transport;
-    _transport = null;
-    transport?.close();
-    _busy = false;
-    _playing = false;
-    await _proxy.stop();
   }
 
   void _notify() {
