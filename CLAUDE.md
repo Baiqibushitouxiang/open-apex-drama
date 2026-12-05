@@ -119,6 +119,53 @@ SDK fork 的 Flutter 包没有 macos 平台，所以 **macOS 不走插件**：
   mpv 独立原生窗口，视频不进 Flutter widget；
 - 拉流必须带 `kCdnUserAgent`（官方客户端 UA），否则 CDN 会拒绝 / 掐断。
 
+### 投屏（DLNA）
+
+Android / Windows / macOS 默认展示入口（`player_screen` 顶栏 cast 按钮）；iOS 由设置页
+「投屏到电视（实验性）」开关控制（`app_state/cast_prefs.dart`）。协议为 DLNA AVTransport，
+纯 Dart 实现、未引入第三方依赖，代码在 `lib/services/dlna/`：
+
+- 发现 `dlna_discovery.dart`（SSDP M-SEARCH，逐网卡发包、四种搜索目标）；描述解析
+  `dlna_description.dart`；SOAP 控制 `dlna_control.dart`（抽象成 `CastTransport`，便于用假对象测试）；
+  会话 `cast_controller.dart`（轮询、自动连播、起播后等 `PLAYING` 再 Seek）；播放页接入在
+  `screens/player_cast_part.dart`（`player_screen.dart` 的 part）。
+- **电视不能直连播放地址**：CDN 只认官方 UA，且剧集是 `cenc-aes-ctr` 加密的 MP4。投屏时本机起
+  `CastProxyServer`（`cast_proxy.dart` + `cast_proxy_cenc.dart`），电视从
+  `http://<局域网IP>:<端口>/cast/<token>.mp4` 拉流，本机按 Range 回源、边解密边转发。
+- **解密不依赖 FFmpeg，也不改 Go SDK**：`cenc/` 目录自己解析 `moov`（`cenc_layout.dart`），
+  把 `encv`/`enca` 换回原始编码标签、`sinf`/`senc`/`saiz`/`saio` 就地改成等长的 `free`，
+  再对每个样本做 AES-128-CTR（`aes_ctr.dart`，纯 Dart）。文件长度与偏移不变，电视按普通 MP4 读。
+  改播放链路时不要绕过 `SdkPlaybackRepository` 的解析缓存——投屏换集同样走
+  `resolveForPlayback`，当前集直接复用 `_bundle`。
+- 只支持单文件 MP4：`bytevc2`、分段 DASH（独立音轨）、HLS（明文与加密）都会被
+  `pickCastStream` 排除——本机代理只转发一路字节流，不改写播放列表也不代理分片。
+  明文优先于加密、同档位 H.264 优先于其他编码（老电视常只硬解 H.264）。
+- `CastController.stop()` 一进来就作废在途的起播与轮询，并且只要给设备下发过地址就发 Stop
+  （包括还在连接的那几秒）；重试必须 `fresh: true` 重新取址。改这几处前先看
+  `cast_controller.dart` 里 `stop` / `playEpisode` 的注释。
+- 轮询与起播的每个 `await` 之后都要校验「会话还是我的」（`_current` / `_stale`）：取消计时器
+  拦不住已经在等设备回话的那一轮。`CastProxyServer.start` 的资源先放局部变量、每步校验
+  `_session`，旧会话只能关自己开的东西。
+- 投屏期间本地播放器只是被暂停：`_togglePlay` / `_playNext` / `_playPrevious` / `_seekBy` /
+  `_seekToFraction` 都要把投屏会话放在第一位（否则本地与电视同时出声，或下一集的预加载
+  快路径绕过停投屏）。新增本地播放入口时照此处理。
+- Windows 首次投屏会弹系统防火墙授权框（本机要监听局域网端口），用户点「取消」的表现是
+  电视一直加载。Android 只需要 `INTERNET` 权限：SSDP 回包是单播，不用组播锁。
+- 本机出口地址用「往电视方向发 UDP 包」问路由表（`resolveLanHost`），不要按网卡名猜：
+  多网卡（VPN / VMware / 有线 + 无线）时会选错网段。
+- 局域网 HTTP（描述文档、SOAP）必须走 `lan_http.dart` 的直连客户端（`findProxy` 固定
+  `DIRECT`）：机器开着代理软件时默认客户端会把请求交给代理，得到 502 / 超时，看起来像
+  「电视连不上」。回源 CDN 的客户端不受此限。
+- iOS 14+ 发 SSDP 组播需要 Apple 审批的组播授权，自签包带不了：iOS 不自动搜索，只能
+  「手动添加电视」（`dlna_manual.dart` 逐个试各品牌公开的描述文档路径），手动添加的设备
+  存 SharedPreferences。投屏期间 App 就是解密代理，切后台 / 锁屏会断流。
+- 退出播放页、本地切集 / 切档都会先停投屏；结束投屏会把电视停住的集号与进度接回本地播放。
+- `player.open()` 不等流加载完，紧接着的 `seek` 会被丢掉：需要「开流后跳到某处」时先等
+  `_durationWhenLoaded`（切清晰度、软解重建、投屏接回都走这里），不要直接 `open` 完就 `seek`。
+- 电脑联调（无电视）：`dart run tool/dlna_receiver.dart` 会以 MediaRenderer 身份应答
+  SSDP 与 SOAP，并在 Play 时拉取视频头 256KB 检查「已无加密标记」；本机多网卡时它逐网卡
+  joinMulticast，否则收不到手机发出的 M-SEARCH。
+
 ### UI 与主题
 
 - 颜色一律走 `lib/theme/app_colors.dart` 的语义令牌（`ThemeExtension`），用

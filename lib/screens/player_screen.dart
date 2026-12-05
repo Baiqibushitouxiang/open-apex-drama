@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../app_state/cast_prefs.dart';
 import '../app_state/danmaku_prefs.dart';
 import '../app_state/playback_prefs.dart';
 import '../app_state/sync_settings.dart';
@@ -24,16 +25,24 @@ import '../models/series_detail.dart';
 import '../player/player_environment.dart';
 import '../player/sleep_timer.dart';
 import '../player/video_output.dart';
+import '../services/dlna/cast_controller.dart';
+import '../services/dlna/cast_queue.dart';
+import '../services/dlna/cast_media.dart';
+import '../services/dlna/dlna_device.dart';
 import '../services/drama_share.dart';
 import '../providers/data_providers.dart';
 import '../providers/watch_providers.dart';
 import '../theme/app_colors.dart';
+import '../widgets/cast_control_sheet.dart';
+import '../widgets/cast_device_sheet.dart';
 import '../widgets/danmaku_layer.dart';
 import '../widgets/danmaku_settings.dart';
 import '../widgets/player_actions_sheet.dart';
 import '../widgets/player_sheet_header.dart';
 import '../widgets/player_sleep_timer.dart';
 import '../widgets/poster_artwork.dart';
+
+part 'player_cast_part.dart';
 
 /// 打开播放页。
 ///
@@ -202,6 +211,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 当前渲染输出模式。Android 默认 mediacodec_embed；解码器起不来时
   /// 退回 texture（软解码 + 纹理渲染），见 [_rebuildWithSoftwareDecode]。
   VideoOutputMode _outputMode = defaultVideoOutputMode();
+
+  /// DLNA 投屏会话；null 表示未投屏。
+  CastController? _cast;
+  bool _castLocalWasPlaying = false;
+
+  void _rebuildForCast() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   /// 解码兜底进行中（防重入：兜底只对本页做一次）。
   bool _decodeFallbackInFlight = false;
@@ -948,6 +967,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     // 退出前的最后一次进度落盘（fire-and-forget，不阻塞销毁）。
     _persistProgressSafe();
+    // 直接退出页面（没走「结束投屏」）：把投屏侧最后一个已知进度留下，
+    // 否则历史停在上一次周期上报的位置。
+    final CastController? cast = _cast;
+    if (cast != null) {
+      _recordCastProgress(CastProgress(
+        episode: cast.episode,
+        position: cast.position,
+        duration: cast.duration,
+        completed: false,
+      ));
+      cast.dispose();
+      _cast = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _controlsHideTimer?.cancel();
     _pendingControlsReveal?.cancel();
@@ -1089,6 +1121,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     final int positionSeconds = player.state.position.inSeconds;
     final int durationSeconds = player.state.duration.inSeconds;
+    if (_cast != null) {
+      // 投屏会话存在期间（含已播完 / 出错），进度以电视侧上报为准；
+      // 本地播放器停在投屏前那一刻，拿它的位置写历史会把记录冲回去。
+      return;
+    }
     if (positionSeconds <= 0 && (!force || durationSeconds <= 0)) {
       return;
     }
@@ -1102,6 +1139,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         durationSeconds: durationSeconds,
       ),
     );
+  }
+
+  /// 新流的时长：已经有就直接用，否则等播放器报出第一个非零时长。
+  /// 拿不到（超时 / 出错）返回零，调用方按「时长未知」处理。
+  Future<Duration> _durationWhenLoaded(Player player) async {
+    if (player.state.duration > Duration.zero) {
+      return player.state.duration;
+    }
+    try {
+      return await player.stream.duration
+          .firstWhere((Duration value) => value > Duration.zero)
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {
+      return Duration.zero;
+    }
   }
 
   /// 拉取分集 → resolve → 设密钥 → open 的完整启动链路。
@@ -1119,6 +1171,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final Player? player = _player;
     if (player == null) {
       return;
+    }
+    if (_cast != null) {
+      unawaited(_stopCast(resumeLocal: false));
     }
     // 换集 / 换档后，上一集抓的片尾帧与预加载失败标记都不再有效。
     _lastFrame?.dispose();
@@ -1258,8 +1313,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         await player.pause();
       }
       if (resumeFrom > Duration.zero) {
-        // 新流时长未知时直接 seek；已知且短于原进度则钳到结尾。
-        final Duration total = player.state.duration;
+        // open() 只下达加载命令就返回，此时发的 seek 会被 mpv 丢掉：
+        // 等拿到时长（流已加载完）再跳。已知时长且短于原进度则钳到结尾。
+        final Duration total = await _durationWhenLoaded(player);
+        if (superseded()) {
+          return;
+        }
         final Duration target = total > Duration.zero && resumeFrom > total
             ? total
             : resumeFrom;
@@ -1726,7 +1785,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return true;
   }
 
+  /// 投屏期间本地播放器只是被暂停着：这些入口必须转给投屏会话，否则会出现
+  /// 本地与电视同时出声，或下一集的预加载快路径（不经过 `_boot`）绕过停投屏。
   void _playNext() {
+    final CastController? cast = _cast;
+    if (cast != null) {
+      unawaited(cast.next());
+      return;
+    }
     if (_switchingQuality) {
       return;
     }
@@ -1751,6 +1817,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _playPrevious() {
+    final CastController? cast = _cast;
+    if (cast != null) {
+      unawaited(cast.previous());
+      return;
+    }
     if (_switchingQuality) {
       return;
     }
@@ -2145,6 +2216,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _togglePlay() {
+    // 投屏中点画面 / 按空格：唤出投屏面板，而不是让本地播放器恢复出声。
+    if (_cast != null) {
+      unawaited(_openCast());
+      return;
+    }
     _player?.playOrPause();
   }
 
@@ -2181,6 +2257,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _seekToFraction(double fraction) {
+    if (_cast != null) {
+      return;
+    }
     final Player? player = _player;
     if (player == null) {
       return;
@@ -2722,6 +2801,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// [delta]（正 = 快进、负 = 快退），钳制在 [0, duration]；
   /// 时长未知时忽略。
   void _seekBy(Duration delta) {
+    if (_cast != null) {
+      return;
+    }
     final Player? player = _player;
     if (player == null) {
       return;
@@ -3367,6 +3449,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                       onSpeed: _showSpeedSheet,
                                       isFullscreen: _fullscreenIndicator,
                                       onToggleFullscreen: _toggleFullscreen,
+                                      onCast: castEntryAvailable()
+                                          ? _openCast
+                                          : null,
+                                      casting: _cast?.isCasting ?? false,
                                     ),
                                   ),
                                   // 播放锁与 Windows 缓存开关放在顶栏下方。
@@ -3748,6 +3834,8 @@ class _PlayerTopBar extends StatelessWidget {
     this.onSpeed,
     this.isFullscreen = false,
     this.onToggleFullscreen,
+    this.onCast,
+    this.casting = false,
   });
 
   final Drama drama;
@@ -3766,6 +3854,10 @@ class _PlayerTopBar extends StatelessWidget {
   final VoidCallback? onSpeed;
   final bool isFullscreen;
   final VoidCallback? onToggleFullscreen;
+
+  /// 投屏入口；null 表示当前平台不展示（例如 iOS 未开启实验性开关）。
+  final VoidCallback? onCast;
+  final bool casting;
 
   @override
   Widget build(BuildContext context) {
@@ -3817,11 +3909,18 @@ class _PlayerTopBar extends StatelessWidget {
               ],
             ),
           ),
+          if (onCast != null)
+            _GlassSquareButton(
+              icon: casting
+                  ? Icons.cast_connected_rounded
+                  : Icons.cast_rounded,
+              tooltip: casting ? '正在投屏' : '投屏',
+              onPressed: onCast!,
+            ),
           // 定时关闭：竖屏与宽屏布局都放在顶栏右侧，标题是 Expanded 不会挤溢出。
           SleepTimerEntry(timer: sleepTimer, onTap: onSleepTimer),
           if (showMobileActions) ...<Widget>[
             _RailTextAction(label: speedLabel, onTap: onSpeed ?? () {}),
-            const SizedBox(width: 4),
             _GlassSquareButton(
               icon: isFullscreen
                   ? Icons.fullscreen_exit_rounded
@@ -4228,6 +4327,9 @@ class _RailTextAction extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
           child: Text(
             label,
+            textScaler: MediaQuery.textScalerOf(context).clamp(
+              maxScaleFactor: 1.3,
+            ),
             style: TextStyle(
               fontSize: 12.5,
               height: 1.2,
