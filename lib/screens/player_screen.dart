@@ -1845,12 +1845,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 是否走窗口全屏（无标题栏）而不是「强制横屏 + 沉浸式系统栏」。
   ///
-  /// Windows 与 macOS 都算：window_manager 两端都实现了 setFullScreen /
-  /// setTitleBarStyle / setResizable，而移动端的横屏 API 在桌面上没有意义。
+  /// Windows、macOS 和 Linux 通过 window_manager 控制窗口。
   /// 小窗（[_toggleMiniPlayer]）仍只有 Windows 有原生实现，见
   /// `apexduanju/mini_player` 通道。
   bool get _isWindowFullscreenPlatform =>
-      _isWindowsPlatform || defaultTargetPlatform == TargetPlatform.macOS;
+      _isWindowsPlatform ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
 
   Future<void> _toggleMiniPlayer() async {
     if (_windowBusy) return;

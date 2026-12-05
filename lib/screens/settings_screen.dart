@@ -448,7 +448,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         valueListenable: profileNotifier,
                         builder: (BuildContext context, UserProfile profile, _) {
                           // 默认隐藏调试入口，仅「上玄」可见。
-                          if (profile.nickname.trim() != _debugNickname) {
+                          if (Platform.isLinux ||
+                              profile.nickname.trim() != _debugNickname) {
                             return const SizedBox.shrink();
                           }
                           return SettingTile(
@@ -726,7 +727,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ValueListenableBuilder<UserProfile>(
           valueListenable: profileNotifier,
           builder: (BuildContext context, UserProfile profile, _) {
-            if (profile.nickname.trim() != _debugNickname) {
+            if (Platform.isLinux || profile.nickname.trim() != _debugNickname) {
               return const SizedBox.shrink();
             }
             return SettingsGroup(
