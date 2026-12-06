@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../services/dlna/mp4_range.dart';
+import 'video_output.dart' show kCdnUserAgent;
 
 /// Keeps the start of one progressive MP4 in memory. The same native
 /// player reads it over loopback and streams the remaining bytes on demand.
@@ -15,9 +16,12 @@ class EpisodeHeadCache {
   static final RegExp _contentRange = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$');
 
   final Uri source;
+  /// 回源请求同样要带官方 UA：CDN 只认这个值，Dart 默认 UA 会被拒，
+  /// 片头预取就会静默退化成「每次都走原链路」。
   final HttpClient _client = HttpClient()
     ..connectionTimeout = _timeout
-    ..autoUncompress = false;
+    ..autoUncompress = false
+    ..userAgent = kCdnUserAgent;
   static final math.Random _random = math.Random.secure();
   final String _path =
       '/${List<int>.generate(16, (_) => _random.nextInt(256)).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join()}.mp4';
