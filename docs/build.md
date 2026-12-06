@@ -41,6 +41,18 @@ flutter build linux --release
 
 可执行文件和运行资源位于 `build/linux/<架构>/release/bundle/`。当前 Linux 使用内置模拟数据，SDK 尚无 Linux 原生桥接。
 
+Linux 实验版的观看历史和收藏保存在本机，WebDAV 云同步显示「敬请期待」。应用内更新将在提供 Linux 发布包后开放。
+
+在 VNC 等软件 OpenGL 会话中，显式设置 `LIBGL_ALWAYS_SOFTWARE=1` 会让启动器使用 Skia 渲染。Debian 12 + TigerVNC 已验证此配置下视频帧可以正常刷新。
+
+```bash
+LIBGL_ALWAYS_SOFTWARE=1 flutter run -d linux
+
+# 从构建出的 bundle 启动（以 x64 为例）
+cd build/linux/x64/release/bundle
+LIBGL_ALWAYS_SOFTWARE=1 ./apexduanju
+```
+
 ## 版本号
 
 ```
