@@ -22,6 +22,7 @@ import '../models/danmaku_cue.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
+import '../player/episode_head_cache.dart';
 import '../player/player_environment.dart';
 import '../player/sleep_timer.dart';
 import '../player/video_output.dart';
@@ -165,6 +166,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   int? _prefetchedEpisode;
   bool _prefetching = false;
   bool _prefetchQueued = false;
+  EpisodeHeadCache? _nextHead;
+  EpisodeHeadCache? _activeHead;
+  bool _headPrefetchAttempted = false;
 
   /// 桌面端无缝连播：下一集预加载播放器（静音、暂停在首帧）。
   ///
@@ -182,9 +186,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 预加载失败过的集号：失败后在当前集内不再反复重试。
   int? _preloadFailedEpisode;
 
-  /// Windows 提前 30 秒准备下一集，给慢连接留出开流时间。
+  /// Windows 和 Android 共用片尾窗口，其余桌面平台保留 8 秒窗口。
   Duration get _preloadLead =>
-      Duration(seconds: _isWindowsPlatform ? 30 : 8);
+      _isWindowsPlatform || defaultTargetPlatform == TargetPlatform.android
+          ? _nextEpisodeLead
+          : const Duration(seconds: 8);
   static const Duration _preloadMinRemaining = Duration(seconds: 1);
 
   /// 连播过渡兜底：解析挂住 / bytevc2 重试时不能一直“冻结帧 + 无控件”。
@@ -248,6 +254,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 切换自动连播：本页状态 + 全局偏好一起改，设置页与下次启动都跟着变。
   void _setAutoPlay(bool value) {
     setState(() => _autoPlay = value);
+    if (!value) _cancelNextHead();
     unawaited(saveAutoPlay(value));
   }
 
@@ -455,7 +462,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 仅桌面且未注入假播放器：widget 测试没有原生解码器，注入的假播放器
   /// 也不该真的多开一路；Android 的 mediacodec_embed 无法共存两路 Surface。
   bool get _seamlessPreloadEnabled =>
-      !_isMobilePlatform && widget.environment.platformPlayerFactory == null &&
+      defaultTargetPlatform != TargetPlatform.android &&
+      !_isMobilePlatform &&
+      widget.environment.platformPlayerFactory == null &&
       _prefetchEnabled;
 
   bool get _prefetchEnabled =>
@@ -790,7 +799,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _history = ref.read(historyProvider.notifier);
     _lifecycle = AppLifecycleListener(
       // 息屏 / 最小化：落盘失败只记日志，不能反过来打断应用生命周期回调。
-      onHide: _persistProgressSafe,
+      onHide: () {
+        _cancelNextHead();
+        _persistProgressSafe();
+      },
       // 关窗请求必须等落盘完成，但落盘失败也绝不能取消退出。
       onExitRequested: () async {
         try {
@@ -989,6 +1001,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _sleepTimer.dispose();
     _swipeController.dispose();
     _clearPrefetch();
+    unawaited(_activeHead?.close());
     _disposePreload();
     _completedSub?.cancel();
     _positionSub?.cancel();
@@ -1032,6 +1045,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _persistProgress();
       _maybeCaptureLastFrame(position);
       _maybePreloadNext(position);
+      _maybePrefetchAndroidHead(player, position);
     });
     // 弹幕层与播放状态同步：暂停即冻结，恢复后按真实进度继续。
     _danmakuPlaying.value = player.state.playing;
@@ -1167,6 +1181,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     Duration resumeFrom = Duration.zero,
     bool playWhenReady = true,
     bool isQualitySwitch = false,
+    bool androidAutoAdvance = false,
+    PlaybackBundle? directRetryBundle,
   }) async {
     final Player? player = _player;
     if (player == null) {
@@ -1180,6 +1196,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _lastFrame = null;
     _preloadFailedEpisode = null;
     final int token = ++_bootToken;
+    final EpisodeHeadCache? warmedHead = androidAutoAdvance ? _nextHead : null;
+    if (warmedHead != null) _nextHead = null;
+    _cancelNextHead();
+    _headPrefetchAttempted = false;
+    final EpisodeHeadCache? previousHead = _activeHead;
     // 取到本次要播的分集之前为空：这期间若走切档失败兜底，不作废上一集的缓存。
     _resolvedEpisodeId = '';
     _cachedOpenErrorSub?.cancel();
@@ -1194,7 +1215,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
     try {
       final PlaybackRepository repo = ref.read(playbackRepositoryProvider);
-      final List<EpisodeInfo> episodes = await repo.episodes(_seriesId);
+      final List<EpisodeInfo> episodes =
+          androidAutoAdvance && _episodeByNumber(_episode)?.playable == true
+              ? _episodes
+              : await repo.episodes(_seriesId);
       if (superseded()) {
         return; // 已有更新的启动在跑，旧结果丢弃。
       }
@@ -1217,8 +1241,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _resolvedEpisodeId = episode.id;
 
       // 优先复用相邻集预解析结果：解析额度是限量的，切集不再重复请求。
-      PlaybackBundle? cached;
-      if (stream == null && _prefetchedEpisode == episode.number) {
+      PlaybackBundle? cached = directRetryBundle;
+      if (cached == null &&
+          stream == null &&
+          _prefetchedEpisode == episode.number) {
         cached = _prefetchedBundle;
         _clearPrefetch();
       }
@@ -1236,6 +1262,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       _bundle = bundle;
       final StreamInfo chosen = _pickStream(bundle, stream);
+      final Uri? cachedUri = directRetryBundle == null &&
+              warmedHead?.source.toString() == chosen.url
+          ? warmedHead?.playableUri
+          : null;
       if (chosen.url.isEmpty) {
         throw StateError('没有可用播放地址');
       }
@@ -1257,18 +1287,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
 
       // Surface 就绪后再 open，否则 MediaCodec 会因 surface 为空初始化失败。
-      if (mounted) {
-        setState(() {});
+      if (!androidAutoAdvance ||
+          _currentStream == null ||
+          _videoWidth <= 0 ||
+          _videoHeight <= 0) {
+        if (mounted) setState(() {});
+        await WidgetsBinding.instance.endOfFrame;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
       }
-      await WidgetsBinding.instance.endOfFrame;
-      await Future<void>.delayed(const Duration(milliseconds: 350));
       if (superseded()) {
         return; // 等待期间退出或已被取代：保持销毁状态，不再 open。
       }
 
       // 缓存地址有时效：开流失败（典型是 CDN 403）时丢弃缓存重试一次。
       // 只在复用预取结果时挂一次，正常解析不监听。
-      if (usedCachedBundle) {
+      if (usedCachedBundle || cachedUri != null) {
         StreamSubscription<String>? sub;
         sub = player.stream.error.listen((String message) {
           debugPrint('[player] 缓存地址开流失败: $message');
@@ -1277,13 +1310,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _cachedOpenErrorSub = null;
           }
           if (mounted && token == _bootToken) {
-            unawaited(
-              _retryWithoutCache(
-                stream: stream,
-                resumeFrom: resumeFrom,
-                playWhenReady: playWhenReady,
-              ),
-            );
+            if (cachedUri != null) {
+              unawaited(
+                _boot(
+                  androidAutoAdvance: true,
+                  directRetryBundle: bundle,
+                  resumeFrom: _loading ? Duration.zero : player.state.position,
+                  playWhenReady: _loading || player.state.playing,
+                ),
+              );
+            } else {
+              unawaited(
+                _retryWithoutCache(
+                  stream: stream,
+                  resumeFrom: resumeFrom,
+                  playWhenReady: playWhenReady,
+                ),
+              );
+            }
           }
         });
         _cachedOpenErrorSub = sub;
@@ -1303,7 +1347,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         'user-agent',
         kCdnUserAgent,
       );
-      await player.open(Media(chosen.url));
+      if (superseded()) return;
+      try {
+        await player.open(Media(cachedUri?.toString() ?? chosen.url));
+      } catch (_) {
+        if (cachedUri == null || superseded()) rethrow;
+        await _boot(androidAutoAdvance: true, directRetryBundle: bundle);
+        return;
+      }
+      if (superseded()) return;
+      _activeHead = cachedUri == null ? null : warmedHead;
+      _probe?.note('player_open_path', <String, Object>{
+        'episode': episode.number,
+        'head_cached': cachedUri != null,
+      });
 
       // 确保声音开启（部分设备/模拟器默认音量或静音状态会继承系统设置）。
       await player.setVolume(_muted ? 0 : _volume * 100);
@@ -1326,6 +1383,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           await player.seek(target);
         }
       }
+      if (superseded()) return;
       _currentStream = chosen;
       _preferredDefinition = chosen.definition;
       _probe?.note('player_opened', <String, Object>{
@@ -1403,6 +1461,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           _endAutoAdvanceTransition(revealControls: true);
         });
       }
+    } finally {
+      if (!identical(warmedHead, _activeHead)) unawaited(warmedHead?.close());
+      if (!identical(previousHead, _activeHead)) unawaited(previousHead?.close());
     }
   }
 
@@ -1677,6 +1738,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _sleepTimer.cancel();
     } else if (option == SleepTimerOption.episodeEnd) {
       _sleepTimer.armUntilEpisodeEnd();
+      _cancelNextHead();
     } else {
       _sleepTimer.startCountdown(option.duration);
     }
@@ -1716,6 +1778,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 作废还在路上的启动（例如刚触发的自动连播）：退场的 180ms 里本页仍
     // mounted，不作废的话它会把下一集开流。
     _bootToken++;
+    _cancelNextHead();
     _persistProgress(force: true);
     unawaited(_stopPlayback());
     // 用户刚好自己按了返回（路由已在退场）时不再提示，也不再多 pop 一次。
@@ -1759,8 +1822,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return true;
   }
 
-  /// 本集自然播完：移动端竖屏先走与手动上滑一致的上滑动画，再切集；
-  /// 其余场景（桌面 / 全屏 / 最后一集）沿用直接切集。
+  /// Android 自然播完时直接开下一集，iOS 竖屏保留上滑过渡。
   ///
   /// 返回是否真的启动了切集；没启动时调用方要把连播过渡收掉。
   bool _onEpisodeCompleted() {
@@ -1773,8 +1835,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_switchingQuality) {
       return false;
     }
-    if (!_isMobilePlatform || _isWideLayout) {
-      _playNext();
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid || !_isMobilePlatform || _isWideLayout) {
+      if (isAndroid && (_swipeDirection != 0 || _swipeController.isAnimating)) {
+        ++_swipeToken;
+        _swipeController.stop();
+        _swipeDy = 0;
+        _swipeDirection = 0;
+      }
+      _playNext(androidAutoAdvance: isAndroid);
       return true;
     }
     _autoAdvancing = true;
@@ -1787,7 +1856,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 投屏期间本地播放器只是被暂停着：这些入口必须转给投屏会话，否则会出现
   /// 本地与电视同时出声，或下一集的预加载快路径（不经过 `_boot`）绕过停投屏。
-  void _playNext() {
+  void _playNext({bool androidAutoAdvance = false}) {
     final CastController? cast = _cast;
     if (cast != null) {
       unawaited(cast.next());
@@ -1813,7 +1882,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _switchKeepsControlsHidden = !_controlsVisible;
       _episode = next;
     });
-    _boot();
+    _boot(androidAutoAdvance: androidAutoAdvance);
   }
 
   void _playPrevious() {
@@ -2523,6 +2592,71 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _clearPrefetch() {
     _prefetchedBundle = null;
     _prefetchedEpisode = null;
+    _cancelNextHead();
+  }
+
+  void _cancelNextHead() {
+    final head = _nextHead;
+    _nextHead = null;
+    unawaited(head?.close());
+  }
+
+  void _maybePrefetchAndroidHead(Player player, Duration position) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        _controller == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        _headPrefetchAttempted ||
+        !_autoAdvanceExpected ||
+        _loading ||
+        _switchingQuality ||
+        _cast != null ||
+        !player.state.playing ||
+        player.state.buffering ||
+        _prefetchedEpisode != _episode + 1) {
+      return;
+    }
+    final remaining = player.state.duration - position;
+    if (!shouldPrefetchAndroidHead(
+      remaining: remaining,
+      bufferedAhead: player.state.buffer - position,
+    )) {
+      return;
+    }
+    final bundle = _prefetchedBundle;
+    if (bundle == null) return;
+    final stream = _pickStream(bundle, null);
+    final uri = Uri.tryParse(stream.url);
+    if (bundle.hasKey ||
+        stream.protected ||
+        stream.undecodable ||
+        stream.hls ||
+        stream.dash ||
+        uri == null ||
+        !uri.hasAuthority ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        (bundle.expiresAt > 0 &&
+            bundle.expiresAt * 1000 <
+                widget.environment.now().add(remaining + const Duration(seconds: 5))
+                    .millisecondsSinceEpoch)) {
+      return;
+    }
+    _headPrefetchAttempted = true;
+    final head = EpisodeHeadCache(uri);
+    _nextHead = head;
+    _probe?.note('player_head_start', <String, Object>{
+      'episode': _episode + 1,
+      'remaining_ms': remaining.inMilliseconds,
+    });
+    unawaited(
+      head.prepare().then((_) {
+        if (mounted && identical(_nextHead, head)) {
+          _probe?.note('player_head_prepared', <String, Object>{
+            'episode': _episode + 1,
+            'ready': head.playableUri != null,
+          });
+        }
+      }),
+    );
   }
 
   /// 临近片尾时预加载下一集：只建第二路播放器、静音暂停在首帧。
@@ -3984,6 +4118,17 @@ const double _swipeCommitVelocity = 800;
 
 /// 相邻集预解析开关（只缓存解析结果，不建第二个播放器）。
 const bool _kEnablePrefetch = true;
+
+const Duration _nextEpisodeLead = Duration(seconds: 30);
+
+@visibleForTesting
+bool shouldPrefetchAndroidHead({
+  required Duration remaining,
+  required Duration bufferedAhead,
+}) =>
+    remaining <= _nextEpisodeLead &&
+    remaining >= const Duration(seconds: 2) &&
+    bufferedAhead >= const Duration(seconds: 2);
 
 /// 下一集预解析目标；最后一集或不合法输入返回 0。
 @visibleForTesting
